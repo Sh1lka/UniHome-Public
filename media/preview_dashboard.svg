@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 740" width="360" height="740">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="100%" stop-color="#0A0E17"/>
+    </linearGradient>
+    <linearGradient id="cyanGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="violetGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2E1A47"/>
+      <stop offset="100%" stop-color="#171E31"/>
+    </linearGradient>
+    <linearGradient id="amberGlow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#18263C" stop-opacity="0.95"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Phone frame -->
+  <rect x="0" y="0" width="360" height="740" rx="34" fill="url(#bgGrad)" stroke="#233047" stroke-width="2"/>
+
+  <!-- Status bar -->
+  <text x="26" y="28" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="600">18:45</text>
+  <rect x="292" y="18" width="22" height="11" rx="3" fill="none" stroke="#94A3B8" stroke-width="1.3"/>
+  <rect x="294" y="20" width="16" height="7" rx="1.5" fill="#10B981"/>
+  <rect x="315" y="21" width="2" height="5" rx="1" fill="#94A3B8"/>
+
+  <!-- Top Header -->
+  <text x="22" y="64" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="22" font-weight="700">UniHome</text>
+  <rect x="132" y="45" width="102" height="26" rx="13" fill="#131B2A" stroke="#233047" stroke-width="1"/>
+  <circle cx="146" cy="58" r="4" fill="#10B981"/>
+  <text x="156" y="62" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">Мой дом ▾</text>
+  <circle cx="324" cy="58" r="16" fill="#131B2A" stroke="#233047" stroke-width="1"/>
+  <path d="M324 51 A7 7 0 1 1 317.5 55.5" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="317,51 317,56 322,56" fill="#38BDF8"/>
+
+  <!-- Room Filter Chips -->
+  <rect x="20" y="84" width="54" height="28" rx="14" fill="url(#cyanGrad)"/>
+  <text x="47" y="102" text-anchor="middle" fill="#04131E" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Все</text>
+
+  <rect x="82" y="84" width="84" height="28" rx="14" fill="#131B2A" stroke="#233047" stroke-width="1"/>
+  <text x="124" y="102" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">Гостиная</text>
+
+  <rect x="174" y="84" width="76" height="28" rx="14" fill="#131B2A" stroke="#233047" stroke-width="1"/>
+  <text x="212" y="102" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">Спальня</text>
+
+  <rect x="258" y="84" width="70" height="28" rx="14" fill="#131B2A" stroke="#233047" stroke-width="1"/>
+  <text x="293" y="102" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">Кухня</text>
+
+  <!-- Card 1: Light (Active) -->
+  <rect x="20" y="128" width="154" height="118" rx="20" fill="url(#amberGlow)" stroke="#F59E0B" stroke-opacity="0.45" stroke-width="1.2"/>
+  <circle cx="46" cy="156" r="16" fill="#F59E0B" fill-opacity="0.22"/>
+  <circle cx="46" cy="156" r="6" fill="#F59E0B"/>
+  <rect x="124" y="146" width="36" height="20" rx="10" fill="#F59E0B"/>
+  <circle cx="150" cy="156" r="7" fill="#0A0E17"/>
+  <text x="34" y="202" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Люстра</text>
+  <text x="34" y="222" fill="#FBBF24" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">Вкл · 80% · Алиса</text>
+
+  <!-- Card 2: AC (Active) -->
+  <rect x="186" y="128" width="154" height="118" rx="20" fill="#18263C" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.2"/>
+  <circle cx="212" cy="156" r="16" fill="#38BDF8" fill-opacity="0.18"/>
+  <path d="M212 148 V164 M204 156 H220 M206.5 150.5 L217.5 161.5 M217.5 150.5 L206.5 161.5" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round"/>
+  <rect x="290" y="146" width="36" height="20" rx="10" fill="#38BDF8"/>
+  <circle cx="316" cy="156" r="7" fill="#04131E"/>
+  <text x="200" y="202" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="15" font-weight="600">Кондиционер</text>
+  <text x="200" y="222" fill="#38BDF8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="500">22°C · Охлаждение</text>
+
+  <!-- Card 3: Wide Media Player (Yandex Station) -->
+  <rect x="20" y="260" width="320" height="112" rx="20" fill="url(#violetGrad)" stroke="#8B5CF6" stroke-opacity="0.45" stroke-width="1.2"/>
+  <rect x="34" y="276" width="54" height="54" rx="12" fill="#8B5CF6" fill-opacity="0.28" stroke="#8B5CF6" stroke-opacity="0.5"/>
+  <circle cx="61" cy="303" r="14" fill="#8B5CF6"/>
+  <circle cx="61" cy="303" r="5" fill="#0A0E17"/>
+  <text x="102" y="294" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Яндекс Станция Макс</text>
+  <text x="102" y="313" fill="#C4B5FD" font-family="Segoe UI, Roboto, sans-serif" font-size="12">Ambient Chill · Glagol LAN</text>
+  <!-- Player controls -->
+  <circle cx="114" cy="346" r="13" fill="#131B2A" stroke="#233047"/>
+  <polygon points="117,341 117,351 109,346" fill="#F1F5F9"/>
+  <circle cx="152" cy="346" r="15" fill="#8B5CF6"/>
+  <rect x="147" y="340" width="3.5" height="12" rx="1" fill="#FFFFFF"/>
+  <rect x="153.5" y="340" width="3.5" height="12" rx="1" fill="#FFFFFF"/>
+  <circle cx="190" cy="346" r="13" fill="#131B2A" stroke="#233047"/>
+  <polygon points="187,341 187,351 195,346" fill="#F1F5F9"/>
+  <!-- Volume bar -->
+  <rect x="220" y="343" width="104" height="6" rx="3" fill="#233047"/>
+  <rect x="220" y="343" width="68" height="6" rx="3" fill="#8B5CF6"/>
+  <circle cx="288" cy="346" r="5" fill="#F1F5F9"/>
+
+  <!-- Card 4: Tuya Smart Breaker -->
+  <rect x="20" y="386" width="154" height="124" rx="20" fill="#131B2A" stroke="#10B981" stroke-opacity="0.4" stroke-width="1.2"/>
+  <circle cx="46" cy="414" r="16" fill="#10B981" fill-opacity="0.18"/>
+  <polygon points="48,404 40,416 46,416 44,424 52,412 46,412" fill="#10B981"/>
+  <rect x="116" y="405" width="44" height="18" rx="9" fill="#0D3528" stroke="#10B981" stroke-opacity="0.5"/>
+  <text x="138" y="418" text-anchor="middle" fill="#A7F3D0" font-family="Segoe UI, Roboto, sans-serif" font-size="10" font-weight="600">ЗАЩИТА</text>
+  <text x="34" y="458" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Вводной автомат</text>
+  <text x="34" y="478" fill="#10B981" font-family="Segoe UI, Roboto, sans-serif" font-size="13" font-weight="700">1.84 кВт</text>
+  <text x="34" y="495" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">228 В · 8.1 А · Tuya</text>
+
+  <!-- Card 5: Robot Vacuum -->
+  <rect x="186" y="386" width="154" height="124" rx="20" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <circle cx="212" cy="414" r="16" fill="#FF6900" fill-opacity="0.18"/>
+  <circle cx="212" cy="414" r="8" fill="none" stroke="#FF6900" stroke-width="2"/>
+  <circle cx="212" cy="414" r="2.5" fill="#FF6900"/>
+  <text x="318" y="418" text-anchor="end" fill="#10B981" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">98%</text>
+  <text x="200" y="458" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Робот-пылесос</text>
+  <text x="200" y="478" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12">На базе · Mi Home</text>
+  <rect x="200" y="489" width="124" height="6" rx="3" fill="#233047"/>
+  <rect x="200" y="489" width="120" height="6" rx="3" fill="#10B981"/>
+
+  <!-- Card 6: SAURES & Midea Row -->
+  <rect x="20" y="524" width="154" height="110" rx="20" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <circle cx="46" cy="552" r="15" fill="#0EA5E9" fill-opacity="0.18"/>
+  <text x="46" y="556" text-anchor="middle" fill="#0EA5E9" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">Т1</text>
+  <text x="34" y="592" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Счётчики SAURES</text>
+  <text x="34" y="612" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">Вода · Свет · Газ</text>
+
+  <rect x="186" y="524" width="154" height="110" rx="20" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <circle cx="212" cy="552" r="15" fill="#3B82F6" fill-opacity="0.18"/>
+  <text x="212" y="556" text-anchor="middle" fill="#3B82F6" font-family="Segoe UI, Roboto, sans-serif" font-size="11" font-weight="700">55°</text>
+  <text x="200" y="592" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Водонагреватель</text>
+  <text x="200" y="612" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">Midea · Эко-режим</text>
+
+  <!-- Bottom Navigation Bar -->
+  <rect x="12" y="654" width="336" height="68" rx="24" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <!-- Tab 1: Дом (Active) -->
+  <rect x="26" y="664" width="68" height="28" rx="14" fill="#13314A"/>
+  <path d="M53 680 L60 673 L67 680 V685 H53 Z" fill="#38BDF8"/>
+  <text x="60" y="709" text-anchor="middle" fill="#38BDF8" font-family="Segoe UI, Roboto, sans-serif" font-size="11" font-weight="700">Дом</text>
+  <!-- Tab 2: Камеры -->
+  <rect x="132" y="672" width="16" height="11" rx="2.5" fill="none" stroke="#94A3B8" stroke-width="1.6"/>
+  <polygon points="149,675 154,672 154,683 149,680" fill="#94A3B8"/>
+  <text x="142" y="709" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">Камеры</text>
+  <!-- Tab 3: Сценарии -->
+  <polygon points="224,670 218,679 223,679 221,686 229,676 224,676" fill="#94A3B8"/>
+  <text x="224" y="709" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">Сценарии</text>
+  <!-- Tab 4: Связи -->
+  <circle cx="304" cy="678" r="6" fill="none" stroke="#94A3B8" stroke-width="1.6"/>
+  <circle cx="304" cy="678" r="2" fill="#94A3B8"/>
+  <text x="304" y="709" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11">Связи</text>
+</svg>

@@ -2,6 +2,21 @@
 
 **UniHome** — единое нативное Android-приложение (Kotlin + Jetpack Compose + Material 3), объединяющее ваши устройства умного дома из разных экосистем в одном интерфейсе с мастером первоначальной настройки.
 
+## Интерфейс
+
+<table>
+  <tr>
+    <td align="center"><b>Главный экран («Дом»)</b></td>
+    <td align="center"><b>Камеры и PTZ</b></td>
+    <td align="center"><b>Мастер подключения</b></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="media/preview_dashboard.svg" width="240" alt="Главный экран UniHome" /></td>
+    <td align="center"><img src="media/preview_cameras.svg" width="240" alt="Экран камер и PTZ UniHome" /></td>
+    <td align="center"><img src="media/preview_ecosystems.svg" width="240" alt="Мастер подключения экосистем UniHome" /></td>
+  </tr>
+</table>
+
 ## Поддерживаемые экосистемы
 - **Дом с Алисой (Яндекс IoT + локальный Glagol LAN):** свет, розетки, кондиционеры (режимы/скорость/поток), ИК-пульты ДУ, живой плеер колонок (обложка, трек, исполнитель, Play/Pause/Prev/Next, громкость, таймер сна).
 - **Mi Home (Xiaomi — одновременно RU / CN / DE):** камеры (встроенный `go2rtc` P2P + PTZ), умные замки (BLE + история входов), роботы-пылесосы, шлюзы, кнопки звонка, датчики.
@@ -18,4 +33,3 @@
 ```bash
 ./gradlew testDebugUnitTest assembleDebug
 ```
-Для публикации в RuStore / GitHub Releases используйте `./gradlew assembleRelease` с вашим релизным keystore.

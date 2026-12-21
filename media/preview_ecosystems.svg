@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 740" width="360" height="740">
+  <defs>
+    <linearGradient id="bgGrad3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0D1322"/>
+      <stop offset="100%" stop-color="#0A0E17"/>
+    </linearGradient>
+    <linearGradient id="btnGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Phone frame -->
+  <rect x="0" y="0" width="360" height="740" rx="34" fill="url(#bgGrad3)" stroke="#233047" stroke-width="2"/>
+
+  <!-- Status bar -->
+  <text x="26" y="28" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="600">18:45</text>
+  <rect x="292" y="18" width="22" height="11" rx="3" fill="none" stroke="#94A3B8" stroke-width="1.3"/>
+  <rect x="294" y="20" width="16" height="7" rx="1.5" fill="#10B981"/>
+  <rect x="315" y="21" width="2" height="5" rx="1" fill="#94A3B8"/>
+
+  <!-- Step Progress -->
+  <text x="22" y="58" fill="#38BDF8" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="700">ШАГ 2 ИЗ 4</text>
+  <rect x="22" y="68" width="316" height="5" rx="2.5" fill="#1B2538"/>
+  <rect x="22" y="68" width="158" height="5" rx="2.5" fill="#38BDF8"/>
+
+  <!-- Title -->
+  <text x="22" y="106" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="21" font-weight="700">Выберите экосистемы</text>
+  <text x="22" y="128" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="12.5">Все ключи хранятся локально в AES-256</text>
+
+  <!-- Row 1: Yandex (Selected) -->
+  <rect x="20" y="148" width="320" height="74" rx="18" fill="#18263C" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3"/>
+  <circle cx="52" cy="185" r="19" fill="#8B5CF6" fill-opacity="0.22"/>
+  <circle cx="52" cy="185" r="8" fill="#8B5CF6"/>
+  <text x="82" y="179" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Дом с Алисой (Яндекс)</text>
+  <text x="82" y="198" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Свет, розетки, колонки, ИК-пульты</text>
+  <circle cx="316" cy="185" r="11" fill="#38BDF8"/>
+  <path d="M311 185 L314.5 188.5 L321 181.5" fill="none" stroke="#04131E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Row 2: Mi Home (Selected) -->
+  <rect x="20" y="232" width="320" height="74" rx="18" fill="#18263C" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3"/>
+  <circle cx="52" cy="269" r="19" fill="#FF6900" fill-opacity="0.22"/>
+  <text x="52" y="274" text-anchor="middle" fill="#FF6900" font-family="Segoe UI, Roboto, sans-serif" font-size="13" font-weight="800">MI</text>
+  <text x="82" y="263" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Mi Home (Xiaomi)</text>
+  <text x="82" y="282" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">RU / CN / DE · камеры P2P · замки</text>
+  <circle cx="316" cy="269" r="11" fill="#38BDF8"/>
+  <path d="M311 269 L314.5 272.5 L321 265.5" fill="none" stroke="#04131E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Row 3: Tuya (Selected) -->
+  <rect x="20" y="316" width="320" height="74" rx="18" fill="#18263C" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3"/>
+  <circle cx="52" cy="353" r="19" fill="#EF4444" fill-opacity="0.22"/>
+  <text x="52" y="358" text-anchor="middle" fill="#EF4444" font-family="Segoe UI, Roboto, sans-serif" font-size="12" font-weight="800">QR</text>
+  <text x="82" y="347" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">Tuya Smart / Smart Life</text>
+  <text x="82" y="366" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Вход по QR · автоматы кВт · датчики</text>
+  <circle cx="316" cy="353" r="11" fill="#38BDF8"/>
+  <path d="M311 353 L314.5 356.5 L321 349.5" fill="none" stroke="#04131E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Row 4: Midea -->
+  <rect x="20" y="400" width="320" height="74" rx="18" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <circle cx="52" cy="437" r="19" fill="#3B82F6" fill-opacity="0.2"/>
+  <text x="52" y="442" text-anchor="middle" fill="#3B82F6" font-family="Segoe UI, Roboto, sans-serif" font-size="13" font-weight="800">M</text>
+  <text x="82" y="431" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">SmartHome (Midea)</text>
+  <text x="82" y="450" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Водонагреватели и кондиционеры</text>
+  <circle cx="316" cy="437" r="11" fill="none" stroke="#334155" stroke-width="1.8"/>
+
+  <!-- Row 5: SAURES -->
+  <rect x="20" y="484" width="320" height="74" rx="18" fill="#131B2A" stroke="#233047" stroke-width="1.2"/>
+  <circle cx="52" cy="521" r="19" fill="#0EA5E9" fill-opacity="0.2"/>
+  <text x="52" y="526" text-anchor="middle" fill="#0EA5E9" font-family="Segoe UI, Roboto, sans-serif" font-size="13" font-weight="800">S</text>
+  <text x="82" y="515" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">SAURES</text>
+  <text x="82" y="534" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Умные счётчики воды, света и газа</text>
+  <circle cx="316" cy="521" r="11" fill="none" stroke="#334155" stroke-width="1.8"/>
+
+  <!-- Row 6: ONVIF & Android TV (Selected) -->
+  <rect x="20" y="568" width="320" height="74" rx="18" fill="#18263C" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="1.3"/>
+  <circle cx="52" cy="605" r="19" fill="#10B981" fill-opacity="0.2"/>
+  <text x="52" y="610" text-anchor="middle" fill="#10B981" font-family="Segoe UI, Roboto, sans-serif" font-size="11" font-weight="800">LAN</text>
+  <text x="82" y="599" fill="#F1F5F9" font-family="Segoe UI, Roboto, sans-serif" font-size="14" font-weight="600">IP-камеры и Android TV</text>
+  <text x="82" y="618" fill="#94A3B8" font-family="Segoe UI, Roboto, sans-serif" font-size="11.5">Автопоиск RTSP/ONVIF и ADB Wi-Fi</text>
+  <circle cx="316" cy="605" r="11" fill="#38BDF8"/>
+  <path d="M311 605 L314.5 608.5 L321 601.5" fill="none" stroke="#04131E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- CTA Button -->
+  <rect x="20" y="664" width="320" height="50" rx="16" fill="url(#btnGrad)"/>
+  <text x="180" y="694" text-anchor="middle" fill="#04131E" font-family="Segoe UI, Roboto, sans-serif" font-size="15" font-weight="700">Продолжить (4 выбрано) →</text>
+</svg>
