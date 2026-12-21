@@ -1,0 +1,2179 @@
+package com.antigravity.unihome.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.antigravity.unihome.BuildConfig
+import com.antigravity.unihome.UniHomeApplication
+import com.antigravity.unihome.connectors.BleSmartDevice
+import com.antigravity.unihome.connectors.DiscoveredOnvifCamera
+import com.antigravity.unihome.connectors.DiscoveredUgoosBox
+import com.antigravity.unihome.connectors.TuyaQrChallenge
+import com.antigravity.unihome.connectors.XiaomiAuthSession
+import com.antigravity.unihome.connectors.XiaomiCameraState
+import com.antigravity.unihome.connectors.XiaomiCameraStreamResult
+import com.antigravity.unihome.data.DeviceMerger
+import com.antigravity.unihome.data.FamilyProfileManager
+import com.antigravity.unihome.data.PowerChartState
+import com.antigravity.unihome.data.PowerPoint
+import com.antigravity.unihome.data.SpeakerSleepTimerLogic
+import com.antigravity.unihome.data.SpeakerSleepTimerRecord
+import com.antigravity.unihome.data.SpeakerSleepTimerScheduler
+import com.antigravity.unihome.data.TemperatureChartState
+import com.antigravity.unihome.data.TemperatureHistoryLogic
+import com.antigravity.unihome.model.*
+import com.antigravity.unihome.update.AppReleaseInfo
+import com.antigravity.unihome.update.AppUpdater
+import java.io.File
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class PlacementUndoSnapshot(
+    val previousOverrides: Map<String, DevicePlacementOverride>,
+    val description: String
+)
+
+data class UniHomeUiState(
+    val selectedHome: HomeLocation = HomeLocation.ALL,
+    val selectedCategory: DeviceCategory? = null,
+    val onlyOfflineFilter: Boolean = false,
+    val searchQuery: String = "",
+    val devices: List<UnifiedDevice> = emptyList(),
+    val customRooms: Map<String, List<String>> = emptyMap(),
+    val scenarios: List<SmartScenario> = emptyList(),
+    val cameras: List<CameraConfig> = emptyList(),
+    val statuses: Map<Ecosystem, ConnectorStatus> = emptyMap(),
+    val isSyncing: Boolean = false,
+    val isScanningOnvif: Boolean = false,
+    val discoveredCameras: List<DiscoveredOnvifCamera> = emptyList(),
+    val activeCloudStreams: Map<String, XiaomiCameraStreamResult> = emptyMap(),
+    val loadingCameraIds: Set<String> = emptySet(),
+    val xiaomiCameraStates: Map<String, XiaomiCameraState> = emptyMap(),
+    val isScanningBle: Boolean = false,
+    val isSyncingBleLock: Boolean = false,
+    val isRefreshingLockHistory: Boolean = false,
+    val discoveredBle: List<BleSmartDevice> = emptyList(),
+    val xiaomiRegions: List<String> = listOf("ru", "cn", "de"),
+    val pendingXiaomiVerificationUrl: String? = null,
+    val dedupEnabled: Boolean = true,
+    val toastMessage: String? = null,
+    val undoSnapshot: PlacementUndoSnapshot? = null,
+    val activeDeviceDetail: UnifiedDevice? = null,
+    val activeTemperatureChart: TemperatureChartState? = null,
+    val activePowerChart: PowerChartState? = null,
+    val pendingBreakerConfirm: UnifiedDevice? = null,
+    val rebootingCameraIds: Set<String> = emptySet(),
+    val pendingTuyaQr: TuyaQrChallenge? = null,
+    val isRequestingTuyaQr: Boolean = false,
+    val speakerSleepTimersEndAtMs: Map<String, Long> = emptyMap(),
+    val speakerSleepTimerRecords: Map<String, SpeakerSleepTimerRecord> = emptyMap(),
+    val timerClockMs: Long = System.currentTimeMillis(),
+    // Private GitHub Self-Update & Auto-Update
+    val autoUpdateEnabled: Boolean = true,
+    val isCheckingUpdate: Boolean = false,
+    val isDownloadingUpdate: Boolean = false,
+    val updateDownloadProgress: Int = 0,
+    val availableUpdate: AppReleaseInfo? = null,
+    val updateStatusMessage: String = "Текущая версия: v${BuildConfig.VERSION_NAME}",
+    val dismissUpdateBanner: Boolean = false,
+    // Ugoos X5M / Android TV Local ADB Connection & UR02 BT Remote Battery
+    val ugoosIp: String = "",
+    val ugoosRemoteName: String = "UR02 (Bluetooth)",
+    val ugoosRemoteNote: String? = null,
+    val isScanningUgoos: Boolean = false,
+    val isRefreshingUgoosBattery: Boolean = false,
+    val discoveredUgoosBoxes: List<DiscoveredUgoosBox> = emptyList(),
+    // First-launch Onboarding Wizard
+    val onboardingCompleted: Boolean = true
+)
+
+class UniHomeViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as UniHomeApplication
+    private val repo = app.repository
+    val prefs = app.prefs
+    private var undoTimerJob: Job? = null
+    private var tuyaQrPollJob: Job? = null
+    private var speakerTimerTickJob: Job? = null
+    private var speakerLivePollJob: Job? = null
+    private var initialBleLockSyncTriggered = false
+
+    private val _state = MutableStateFlow(
+        run {
+            val savedTimers = prefs.getSpeakerSleepTimerRecords()
+            UniHomeUiState(
+                cameras = prefs.getCameras(),
+                customRooms = prefs.getCustomRooms(),
+                xiaomiRegions = prefs.getXiaomiRegions(),
+                dedupEnabled = prefs.deduplicationEnabled,
+                autoUpdateEnabled = prefs.autoUpdateEnabled,
+                speakerSleepTimerRecords = savedTimers,
+                speakerSleepTimersEndAtMs = SpeakerSleepTimerLogic.toEndAtMap(savedTimers),
+                timerClockMs = System.currentTimeMillis(),
+                ugoosIp = prefs.ugoosIp,
+                ugoosRemoteName = prefs.getCachedUgoosRemoteName(),
+                onboardingCompleted = prefs.onboardingCompleted
+            )
+        }
+    )
+    val state: StateFlow<UniHomeUiState> = _state.asStateFlow()
+
+    init {
+        if (_state.value.speakerSleepTimerRecords.isNotEmpty()) {
+            _state.value.speakerSleepTimerRecords.values.forEach { rec ->
+                SpeakerSleepTimerScheduler.schedule(app, rec)
+            }
+            ensureSpeakerTimerTickerRunning()
+        }
+        syncAll()
+        startLiveTelemetryTicker()
+        if (prefs.autoUpdateEnabled) {
+            viewModelScope.launch {
+                delay(2_500L)
+                checkForUpdates(silent = true)
+            }
+        }
+    }
+
+    /**
+     * Periodically refreshes live cloud telemetry (Breaker kW load, voltage, amps, dacha sensors)
+     * silently in the background every 12 seconds when Yandex or Tuya is connected.
+     */
+    private fun startLiveTelemetryTicker() {
+        viewModelScope.launch {
+            var tick = 0
+            while (true) {
+                delay(12_000L)
+                tick++
+                val hasTelemetryCloud = prefs.yandexToken.isNotBlank() ||
+                    prefs.getTuyaSharingSession() != null ||
+                    (prefs.tuyaAccessId.isNotBlank() && prefs.tuyaAccessSecret.isNotBlank()) ||
+                    prefs.xiaomiServiceToken.isNotBlank()
+                if (hasTelemetryCloud && !_state.value.isSyncing) {
+                    // Refresh fast clouds (Tuya/Yandex) every 12s, and full Xiaomi/vacuum/hub status every ~60s
+                    val fastOnly = (tick % 5 != 0)
+                    syncAll(silent = true, onlyFastTelemetry = fastOnly)
+                }
+            }
+        }
+    }
+
+    fun completeOnboarding() {
+        prefs.onboardingCompleted = true
+        _state.update { it.copy(onboardingCompleted = true) }
+        syncAll()
+    }
+
+    fun reopenOnboarding() {
+        _state.update { it.copy(onboardingCompleted = false) }
+    }
+
+    fun clearToast() {
+        _state.update { it.copy(toastMessage = null) }
+    }
+
+    fun selectHome(home: HomeLocation) {
+        _state.update { it.copy(selectedHome = home, onlyOfflineFilter = false) }
+    }
+
+    fun selectCategory(category: DeviceCategory?) {
+        _state.update {
+            it.copy(
+                selectedCategory = if (it.selectedCategory == category) null else category,
+                onlyOfflineFilter = false
+            )
+        }
+    }
+
+    fun toggleOfflineFilter() {
+        _state.update {
+            it.copy(
+                onlyOfflineFilter = !it.onlyOfflineFilter,
+                selectedCategory = null
+            )
+        }
+    }
+
+    fun setSearchQuery(query: String) {
+        _state.update { it.copy(searchQuery = query) }
+    }
+
+    fun openDeviceDetail(device: UnifiedDevice?) {
+        speakerLivePollJob?.cancel()
+        speakerLivePollJob = null
+        _state.update { it.copy(activeDeviceDetail = device) }
+        if (device?.category == DeviceCategory.DOOR_LOCK) {
+            refreshDoorLockHistory(device)
+        } else if (device?.category == DeviceCategory.SPEAKER) {
+            startSpeakerLivePolling(device)
+        } else if (device != null &&
+            (device.category == DeviceCategory.TV || device.category == DeviceCategory.CLIMATE_AC) &&
+            device.bindingFor(Ecosystem.YANDEX) != null
+        ) {
+            refreshYandexIrDeviceDetail(device)
+            if (repo.isUgoosSetTopBox(device) && prefs.ugoosIp.isNotBlank()) {
+                refreshUgoosRemoteBattery(silent = true)
+            }
+        }
+    }
+
+    private fun startSpeakerLivePolling(device: UnifiedDevice) {
+        speakerLivePollJob?.cancel()
+        speakerLivePollJob = viewModelScope.launch {
+            while (true) {
+                val active = _state.value.activeDeviceDetail
+                if (active == null || active.uid != device.uid) break
+                val live = repo.probeSpeakerLive(active, readYandexWebCookies())
+                if (live != null) {
+                    applySpeakerLiveState(device.uid, live)
+                }
+                delay(3_000L)
+            }
+        }
+    }
+
+    private fun applySpeakerLiveState(deviceUid: String, live: com.antigravity.unihome.connectors.SpeakerLiveState) {
+        val pb = live.toPlaybackState()
+        val label = live.formatStatusLabel()
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { d ->
+                    if (d.uid == deviceUid) d.copy(isOn = live.isActive, statusText = label, speakerPlayback = pb) else d
+                },
+                activeDeviceDetail = st.activeDeviceDetail?.let { d ->
+                    if (d.uid == deviceUid) d.copy(isOn = live.isActive, statusText = label, speakerPlayback = pb) else d
+                }
+            )
+        }
+    }
+
+    private fun refreshYandexIrDeviceDetail(device: UnifiedDevice) {
+        viewModelScope.launch {
+            val cookies = readYandexWebCookies()
+            if (cookies.isNullOrBlank()) return@launch
+            repo.enrichYandexDeviceFromQuasar(device, cookies).onSuccess { enriched ->
+                _state.update { st ->
+                    st.copy(
+                        devices = st.devices.map { if (it.uid == enriched.uid) enriched else it },
+                        activeDeviceDetail = if (st.activeDeviceDetail?.uid == enriched.uid) enriched else st.activeDeviceDetail
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshDoorLockHistory(device: UnifiedDevice) {
+        if (device.category != DeviceCategory.DOOR_LOCK) return
+        viewModelScope.launch {
+            _state.update { it.copy(isRefreshingLockHistory = true) }
+            val res = repo.refreshDoorLockFromCloud(device)
+            res.fold(
+                onSuccess = { updated ->
+                    _state.update { st ->
+                        st.copy(
+                            isRefreshingLockHistory = false,
+                            devices = st.devices.map { if (it.uid == updated.uid) updated else it },
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == updated.uid) updated else st.activeDeviceDetail
+                        )
+                    }
+                },
+                onFailure = {
+                    _state.update { it.copy(isRefreshingLockHistory = false) }
+                }
+            )
+        }
+    }
+
+    fun openTemperatureChart(device: UnifiedDevice) {
+        _state.update {
+            it.copy(
+                activeTemperatureChart = TemperatureChartState(
+                    deviceUid = device.uid,
+                    deviceName = device.name,
+                    isLoading = true,
+                    points = device.temperature?.let { t ->
+                        listOf(com.antigravity.unihome.data.TemperaturePoint(System.currentTimeMillis(), t))
+                    }.orEmpty(),
+                    sourceLabel = "Загрузка истории с 00:00..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val (points, source) = repo.fetchSensorTemperatureHistoryToday(device, readYandexWebCookies())
+            _state.update { st ->
+                val cur = st.activeTemperatureChart
+                if (cur != null && cur.deviceUid == device.uid) {
+                    st.copy(
+                        activeTemperatureChart = cur.copy(
+                            isLoading = false,
+                            points = points,
+                            sourceLabel = source,
+                            errorMessage = if (points.size <= 1) {
+                                "Фоновый сбор включён (раз в 15 мин) — график с 00:00 будет заполняться автоматически даже при закрытом приложении."
+                            } else null
+                        )
+                    )
+                } else st
+            }
+        }
+    }
+
+    fun closeTemperatureChart() {
+        _state.update { it.copy(activeTemperatureChart = null) }
+    }
+
+    fun openPowerChart(device: UnifiedDevice) {
+        val initWatts = if (device.isOnline) (device.powerWatts ?: 0.0) else 0.0
+        _state.update {
+            it.copy(
+                activePowerChart = PowerChartState(
+                    deviceUid = device.uid,
+                    deviceName = device.name,
+                    isLoading = true,
+                    points = listOf(PowerPoint(System.currentTimeMillis(), initWatts)),
+                    totalKwhToday = 0.0,
+                    sourceLabel = "Загрузка потребления с 00:00..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val (points, totalKwh, source) = repo.fetchDevicePowerHistoryToday(device, readYandexWebCookies())
+            _state.update { st ->
+                val cur = st.activePowerChart
+                if (cur != null && cur.deviceUid == device.uid) {
+                    st.copy(
+                        activePowerChart = cur.copy(
+                            isLoading = false,
+                            points = points,
+                            totalKwhToday = totalKwh,
+                            sourceLabel = source,
+                            errorMessage = if (points.size <= 1) {
+                                "Фоновый сбор включён (раз в 15 мин) — график с 00:00 будет заполняться автоматически даже при закрытом приложении."
+                            } else null
+                        )
+                    )
+                } else st
+            }
+        }
+    }
+
+    fun closePowerChart() {
+        _state.update { it.copy(activePowerChart = null) }
+    }
+
+    fun setDeduplication(enabled: Boolean) {
+        prefs.deduplicationEnabled = enabled
+        _state.update { it.copy(dedupEnabled = enabled) }
+        syncAll()
+    }
+
+    fun syncAll(silent: Boolean = false, onlyFastTelemetry: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) {
+                _state.update { it.copy(isSyncing = true) }
+            }
+            val snap = repo.syncAll(
+                onlyFastTelemetry = onlyFastTelemetry,
+                yandexWebCookies = readYandexWebCookies()
+            )
+            // Restore persisted BLE battery/status onto Xiaomi Door Lock cards if cloud didn't report battery yet
+            val enrichedDevices = snap.devices.map { dev ->
+                if (dev.category == DeviceCategory.DOOR_LOCK) {
+                    val savedBatt = prefs.getCachedLockBattery(dev.uid)
+                    val savedStatus = prefs.getCachedLockStatus(dev.uid)
+                    val effectiveBatt = dev.battery ?: savedBatt
+                    if (effectiveBatt != null && dev.battery != null) {
+                        prefs.saveCachedLockTelemetry(dev.uid, dev.battery, null)
+                    }
+                    dev.copy(
+                        battery = effectiveBatt,
+                        statusText = if (!savedStatus.isNullOrBlank() && !dev.isOnline) savedStatus else dev.statusText
+                    )
+                } else dev
+            }
+            _state.update { current ->
+                val updatedDetail = current.activeDeviceDetail?.let { active ->
+                    enrichedDevices.firstOrNull { it.uid == active.uid }
+                }
+                val updatedPendingBreaker = current.pendingBreakerConfirm?.let { pending ->
+                    enrichedDevices.firstOrNull { it.uid == pending.uid } ?: pending
+                }
+                current.copy(
+                    devices = enrichedDevices,
+                    scenarios = snap.scenarios,
+                    statuses = snap.statuses,
+                    cameras = prefs.getCameras(),
+                    customRooms = prefs.getCustomRooms(),
+                    xiaomiRegions = prefs.getXiaomiRegions(),
+                    pendingXiaomiVerificationUrl = snap.xiaomiVerificationUrl ?: current.pendingXiaomiVerificationUrl,
+                    isSyncing = false,
+                    activeDeviceDetail = updatedDetail,
+                    pendingBreakerConfirm = updatedPendingBreaker
+                )
+            }
+            if (!onlyFastTelemetry && !initialBleLockSyncTriggered && enrichedDevices.any { it.category == DeviceCategory.DOOR_LOCK }) {
+                initialBleLockSyncTriggered = true
+                refreshXiaomiLocksViaBle(silent = true)
+            }
+        }
+    }
+
+    // =========================================================================
+    // DRAG-AND-DROP & PERSISTENT ROOM / HOME PLACEMENT
+    // =========================================================================
+
+    fun moveDevice(device: UnifiedDevice, targetHome: HomeLocation, targetRoom: String) {
+        val cleanHome = if (targetHome == HomeLocation.ALL) device.home else targetHome
+        val cleanRoom = targetRoom.trim().ifBlank { "Без комнаты" }
+        if (device.home == cleanHome && device.room.equals(cleanRoom, ignoreCase = true)) {
+            return
+        }
+
+        val prev = prefs.getPlacementOverrides()
+        val updated = prev.toMutableMap()
+        val maxSort = _state.value.devices
+            .filter { it.home == cleanHome && it.room == cleanRoom }
+            .maxOfOrNull { it.sortOrder } ?: 0
+
+        val placement = DevicePlacementOverride(
+            home = cleanHome,
+            room = cleanRoom,
+            sortOrder = maxSort + 10
+        )
+        updated[device.uid] = placement
+        updated[DeviceMerger.placementKeyForName(device.name)] = placement
+        prefs.savePlacementOverrides(updated)
+
+        // Ensure custom room stays listed if user dropped into a new room
+        ensureRoomRegistered(cleanHome, cleanRoom)
+
+        val reordered = DeviceMerger.applyPlacementsAndFavorites(
+            devices = _state.value.devices,
+            placements = updated,
+            favorites = prefs.getFavorites()
+        )
+        val newDetail = _state.value.activeDeviceDetail?.let { cur ->
+            reordered.firstOrNull { it.uid == cur.uid }
+        }
+        val moveDesc = "«${device.name}» → ${cleanHome.displayName} • $cleanRoom"
+        _state.update {
+            it.copy(
+                devices = reordered,
+                activeDeviceDetail = newDetail,
+                toastMessage = moveDesc,
+                undoSnapshot = PlacementUndoSnapshot(prev, moveDesc)
+            )
+        }
+        scheduleUndoAutoDismiss()
+    }
+
+    fun reorderDeviceOnto(draggedUid: String, targetUid: String) {
+        if (draggedUid == targetUid) return
+        val devices = _state.value.devices
+        val dragged = devices.firstOrNull { it.uid == draggedUid } ?: return
+        val target = devices.firstOrNull { it.uid == targetUid } ?: return
+
+        val prev = prefs.getPlacementOverrides()
+        val updated = prev.toMutableMap()
+
+        val targetRoomList = devices
+            .filter { it.home == target.home && it.room == target.room && it.uid != draggedUid }
+            .toMutableList()
+        val insertIdx = targetRoomList.indexOfFirst { it.uid == targetUid }.coerceAtLeast(0)
+        targetRoomList.add(insertIdx, dragged.copy(home = target.home, room = target.room))
+
+        targetRoomList.forEachIndexed { index, dev ->
+            val ov = DevicePlacementOverride(home = target.home, room = target.room, sortOrder = index * 10)
+            updated[dev.uid] = ov
+            updated[DeviceMerger.placementKeyForName(dev.name)] = ov
+        }
+        prefs.savePlacementOverrides(updated)
+
+        val reordered = DeviceMerger.applyPlacementsAndFavorites(
+            devices = devices,
+            placements = updated,
+            favorites = prefs.getFavorites()
+        )
+        val desc = if (dragged.home != target.home || dragged.room != target.room) {
+            "«${dragged.name}» → ${target.home.displayName} • ${target.room}"
+        } else {
+            "Порядок «${dragged.name}» обновлён"
+        }
+        _state.update {
+            it.copy(
+                devices = reordered,
+                toastMessage = desc,
+                undoSnapshot = PlacementUndoSnapshot(prev, desc)
+            )
+        }
+        scheduleUndoAutoDismiss()
+    }
+
+    private fun scheduleUndoAutoDismiss() {
+        undoTimerJob?.cancel()
+        undoTimerJob = viewModelScope.launch {
+            delay(15_000L)
+            _state.update { it.copy(undoSnapshot = null) }
+        }
+    }
+
+    fun undoLastMove() {
+        undoTimerJob?.cancel()
+        val snap = _state.value.undoSnapshot ?: return
+        prefs.savePlacementOverrides(snap.previousOverrides)
+        val restored = DeviceMerger.applyPlacementsAndFavorites(
+            devices = _state.value.devices,
+            placements = snap.previousOverrides,
+            favorites = prefs.getFavorites()
+        )
+        _state.update {
+            it.copy(
+                devices = restored,
+                undoSnapshot = null,
+                toastMessage = "Перемещение отменено"
+            )
+        }
+    }
+
+    fun addCustomRoom(home: HomeLocation, roomName: String) {
+        val cleanHome = if (home == HomeLocation.ALL) HomeLocation.DEFAULT else home
+        val clean = roomName.trim()
+        if (clean.isBlank()) return
+        ensureRoomRegistered(cleanHome, clean)
+        _state.update {
+            it.copy(
+                customRooms = prefs.getCustomRooms(),
+                toastMessage = "Комната «$clean» добавлена в ${cleanHome.displayName}"
+            )
+        }
+    }
+
+    private fun ensureRoomRegistered(home: HomeLocation, room: String) {
+        val current = prefs.getCustomRooms().toMutableMap()
+        val list = current[home.name]?.toMutableList() ?: mutableListOf()
+        if (list.none { it.equals(room, ignoreCase = true) }) {
+            list.add(room)
+            current[home.name] = list
+            prefs.saveCustomRooms(current)
+        }
+    }
+
+    fun resetAllPlacements() {
+        prefs.clearPlacementOverrides()
+        _state.update { it.copy(undoSnapshot = null, toastMessage = "Расположение карточек сброшено") }
+        syncAll()
+    }
+
+    fun toggleFavorite(device: UnifiedDevice) {
+        val favs = prefs.getFavorites().toMutableSet()
+        val nameKey = DeviceMerger.placementKeyForName(device.name)
+        val willBeFav = !device.isFavorite
+        if (willBeFav) {
+            favs.add(device.uid)
+            favs.add(nameKey)
+        } else {
+            favs.remove(device.uid)
+            favs.remove(nameKey)
+        }
+        prefs.saveFavorites(favs)
+
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.uid == device.uid) it.copy(isFavorite = willBeFav) else it },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) {
+                    st.activeDeviceDetail.copy(isFavorite = willBeFav)
+                } else st.activeDeviceDetail,
+                toastMessage = if (willBeFav) "Добавлено в Избранное" else "Убрано из Избранного"
+            )
+        }
+    }
+
+    fun isCameraFavorite(camera: CameraConfig, devices: List<UnifiedDevice>): Boolean {
+        val matched = devices.firstOrNull { dev ->
+            dev.category == DeviceCategory.CAMERA &&
+                findMatchingCameraConfig(dev, listOf(camera)) != null &&
+                (dev.uid == camera.id ||
+                    (camera.xiaomiDid.isNotBlank() && dev.bindingFor(Ecosystem.MI_HOME)?.externalId == camera.xiaomiDid) ||
+                    (dev.primarySource == camera.ecosystem && dev.home == camera.home))
+        }
+        if (matched != null) return matched.isFavorite
+        val favs = prefs.getFavorites()
+        return camera.id in favs || DeviceMerger.placementKeyForName(camera.name) in favs
+    }
+
+    fun toggleCameraFavorite(camera: CameraConfig) {
+        val devices = _state.value.devices
+        val matched = devices.firstOrNull { dev ->
+            dev.category == DeviceCategory.CAMERA &&
+                (dev.uid == camera.id ||
+                    (camera.xiaomiDid.isNotBlank() && dev.bindingFor(Ecosystem.MI_HOME)?.externalId == camera.xiaomiDid) ||
+                    (dev.primarySource == camera.ecosystem && dev.home == camera.home))
+        }
+        val favs = prefs.getFavorites().toMutableSet()
+        val currentlyFav = matched?.isFavorite ?: (camera.id in favs || DeviceMerger.placementKeyForName(camera.name) in favs)
+        val willBeFav = !currentlyFav
+
+        val allKeys = buildSet {
+            add(camera.id)
+            add(DeviceMerger.placementKeyForName(camera.name))
+            if (camera.xiaomiDid.isNotBlank()) add("xiaomi_${camera.xiaomiDid}")
+            if (matched != null) {
+                add(matched.uid)
+                add(DeviceMerger.placementKeyForName(matched.name))
+            }
+        }
+        if (willBeFav) favs.addAll(allKeys) else favs.removeAll(allKeys)
+        prefs.saveFavorites(favs)
+
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { dev ->
+                    if (matched != null && dev.uid == matched.uid) dev.copy(isFavorite = willBeFav) else dev
+                },
+                activeDeviceDetail = if (matched != null && st.activeDeviceDetail?.uid == matched.uid) {
+                    st.activeDeviceDetail.copy(isFavorite = willBeFav)
+                } else st.activeDeviceDetail,
+                toastMessage = if (willBeFav) "«${camera.name}» добавлена в Избранное" else "«${camera.name}» убрана из Избранного"
+            )
+        }
+    }
+
+    // =========================================================================
+    // DEVICE & GROUP CONTROLS
+    // =========================================================================
+
+    fun toggleDevice(device: UnifiedDevice, forceConfirmed: Boolean = false) {
+        val nextOn = !(device.isOn ?: false)
+        // Accidental shutoff protection for Breaker (circuit breaker / main switch)
+        if (device.isProtectedBreaker && !nextOn && !forceConfirmed) {
+            _state.update { it.copy(pendingBreakerConfirm = device) }
+            return
+        }
+        val optimisticUpdated = if (device.isMultiGang) {
+            val nextChannels = device.channels.map { it.copy(isOn = nextOn) }
+            val draft = device.copy(isOn = nextOn, channels = nextChannels)
+            draft.copy(statusText = draft.formatChannelsStatus())
+        } else if (device.category == DeviceCategory.HUB) {
+            device.copy(
+                isOn = nextOn,
+                statusText = if (nextOn) "Подсветка включена" else "Подсветка выключена"
+            )
+        } else {
+            device.copy(isOn = nextOn)
+        }
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map {
+                    if (it.uid == device.uid) optimisticUpdated else it
+                },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) {
+                    optimisticUpdated
+                } else st.activeDeviceDetail,
+                pendingBreakerConfirm = if (st.pendingBreakerConfirm?.uid == device.uid) null else st.pendingBreakerConfirm
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.toggleDevice(device, nextOn)
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err ->
+                    _state.update { st ->
+                        st.copy(
+                            devices = st.devices.map {
+                                if (it.uid == device.uid) device else it
+                            },
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) device else st.activeDeviceDetail,
+                            toastMessage = err.message ?: "Ошибка управления"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun toggleSwitchChannel(device: UnifiedDevice, channel: SwitchChannel) {
+        val nextOn = !channel.isOn
+        val nextChannels = device.channels.map { ch ->
+            if (ch.code == channel.code) ch.copy(isOn = nextOn) else ch
+        }
+        val updatedDraft = device.copy(
+            isOn = nextChannels.any { it.isOn },
+            channels = nextChannels
+        )
+        val updated = updatedDraft.copy(statusText = updatedDraft.formatChannelsStatus())
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.uid == device.uid) updated else it },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) updated else st.activeDeviceDetail
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.toggleSwitchChannel(device, channel, nextOn)
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err ->
+                    _state.update { st ->
+                        st.copy(
+                            devices = st.devices.map { if (it.uid == device.uid) device else it },
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) device else st.activeDeviceDetail,
+                            toastMessage = err.message ?: "Ошибка управления «${channel.label}»"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun confirmBreakerShutoff() {
+        val target = _state.value.pendingBreakerConfirm ?: return
+        _state.update { it.copy(pendingBreakerConfirm = null) }
+        toggleDevice(target, forceConfirmed = true)
+    }
+
+    fun dismissBreakerConfirm() {
+        _state.update { it.copy(pendingBreakerConfirm = null) }
+    }
+
+    fun hideDevice(device: UnifiedDevice) {
+        val updated = prefs.getHiddenDeviceIds().toMutableSet()
+        updated.add(device.uid)
+        device.linkedSources.forEach { src ->
+            if (src.externalId.isNotBlank()) updated.add(src.externalId)
+        }
+        prefs.saveHiddenDeviceIds(updated)
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.filterNot { it.uid == device.uid },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) null else st.activeDeviceDetail,
+                toastMessage = "«${device.name}» удалено из UniHome"
+            )
+        }
+    }
+
+    fun findPowerSocketForCamera(camera: CameraConfig): UnifiedDevice? {
+        val list = _state.value.devices
+        return list.firstOrNull { dev ->
+            dev.home == camera.home &&
+                dev.canToggle &&
+                (dev.name.contains("розетка камер", ignoreCase = true) ||
+                    (dev.category == DeviceCategory.SOCKET && dev.name.contains("камер", ignoreCase = true)))
+        } ?: list.firstOrNull { dev ->
+            dev.canToggle && dev.name.contains("розетка камер", ignoreCase = true)
+        }
+    }
+
+    fun rebootCameraViaSocket(camera: CameraConfig) {
+        val socket = findPowerSocketForCamera(camera)
+        if (socket == null) {
+            _state.update { it.copy(toastMessage = "Розетка питания камеры («розетка камера») не найдена") }
+            return
+        }
+        if (camera.id in _state.value.rebootingCameraIds) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    rebootingCameraIds = it.rebootingCameraIds + camera.id,
+                    toastMessage = "Выключаю «${socket.name}» для перезагрузки ${camera.name}..."
+                )
+            }
+            val offRes = repo.toggleDevice(socket, false)
+            if (offRes.isFailure) {
+                _state.update {
+                    it.copy(
+                        rebootingCameraIds = it.rebootingCameraIds - camera.id,
+                        toastMessage = offRes.exceptionOrNull()?.message
+                            ?: "Подключите Дом с Алисой или Tuya для перезагрузки розетки"
+                    )
+                }
+                return@launch
+            }
+            _state.update { it.copy(toastMessage = "Питание отключено — включаю «${socket.name}» через 5 сек...") }
+            delay(5_000L)
+            val onRes = repo.toggleDevice(socket, true)
+            _state.update {
+                it.copy(
+                    rebootingCameraIds = it.rebootingCameraIds - camera.id,
+                    toastMessage = if (onRes.isSuccess) {
+                        "Питание «${camera.name}» восстановлено! Камера загрузится за ~30 сек."
+                    } else {
+                        "Внимание: не удалось снова включить «${socket.name}» (${onRes.exceptionOrNull()?.message})"
+                    }
+                )
+            }
+            syncAll(silent = true)
+        }
+    }
+
+    fun toggleCategoryMaster(category: DeviceCategory, turnOn: Boolean) {
+        val home = _state.value.selectedHome
+        val targets = _state.value.devices.filter {
+            (home == HomeLocation.ALL || it.home == home) &&
+                it.category == category &&
+                it.canToggle &&
+                (turnOn || !it.isProtectedBreaker)
+        }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            var ok = 0
+            var fail = 0
+            for (d in targets) {
+                val res = repo.toggleDevice(d, turnOn)
+                if (res.isSuccess) ok++ else fail++
+            }
+            if (ok > 0) syncAll()
+            _state.update {
+                it.copy(
+                    toastMessage = if (ok > 0) {
+                        "${category.label}: ${if (turnOn) "включено" else "выключено"} $ok устр."
+                    } else {
+                        "Подключите аккаунты во вкладке «Связи» для группового управления"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setTemperature(device: UnifiedDevice, temp: Double) {
+        val clamped = temp.coerceIn(device.minTemp, device.maxTemp)
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map {
+                    if (it.uid == device.uid) it.copy(targetTemperature = clamped) else it
+                },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) {
+                    st.activeDeviceDetail.copy(targetTemperature = clamped)
+                } else st.activeDeviceDetail
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.setTargetTemperature(device, clamped)
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message) } }
+            )
+        }
+    }
+
+    fun setDeviceMode(device: UnifiedDevice, instance: String, value: String, label: String) {
+        val updatedModes = device.modeCapabilities.map { cap ->
+            if (cap.instance == instance) cap.copy(currentValue = value) else cap
+        }
+        val updatedDev = device.copy(
+            modeCapabilities = updatedModes,
+            isOn = if (device.category == DeviceCategory.CLIMATE_AC && device.isOn == false) true else device.isOn,
+            statusText = if (device.category == DeviceCategory.CLIMATE_AC && instance == "thermostat") {
+                val tempPart = device.targetTemperature?.let { " • Цель ${it.toInt()}°C" }.orEmpty()
+                "$label$tempPart"
+            } else device.statusText
+        )
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.uid == device.uid) updatedDev else it },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) updatedDev else st.activeDeviceDetail
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.setDeviceMode(device, instance, value, label, readYandexWebCookies())
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err ->
+                    _state.update { st ->
+                        st.copy(
+                            devices = st.devices.map { if (it.uid == device.uid) device else it },
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) device else st.activeDeviceDetail,
+                            toastMessage = err.message ?: "Ошибка смены режима"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun sendDeviceRangeCommand(
+        device: UnifiedDevice,
+        instance: String,
+        value: Double,
+        relative: Boolean,
+        label: String
+    ) {
+        if (!relative) {
+            val updatedRanges = device.rangeCapabilities.map { cap ->
+                if (cap.instance == instance) cap.copy(currentValue = value) else cap
+            }
+            val updatedDev = device.copy(rangeCapabilities = updatedRanges)
+            _state.update { st ->
+                st.copy(
+                    devices = st.devices.map { if (it.uid == device.uid) updatedDev else it },
+                    activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) updatedDev else st.activeDeviceDetail
+                )
+            }
+        }
+        viewModelScope.launch {
+            val res = repo.setDeviceRange(device, instance, value, relative, label, readYandexWebCookies())
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") } }
+            )
+        }
+    }
+
+    fun sendDeviceToggleCommand(
+        device: UnifiedDevice,
+        instance: String,
+        nextValue: Boolean,
+        label: String
+    ) {
+        val updatedToggles = device.toggleCapabilities.map { cap ->
+            if (cap.instance == instance && cap.retrievable) cap.copy(currentValue = nextValue) else cap
+        }
+        val updatedDev = device.copy(toggleCapabilities = updatedToggles)
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.uid == device.uid) updatedDev else it },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) updatedDev else st.activeDeviceDetail
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.setDeviceToggle(device, instance, nextValue, label, readYandexWebCookies())
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") } }
+            )
+        }
+    }
+
+    fun sendDevicePowerExplicit(device: UnifiedDevice, turnOn: Boolean) {
+        val updatedDev = if (device.onOffRetrievable) device.copy(isOn = turnOn) else device
+        _state.update { st ->
+            st.copy(
+                devices = st.devices.map { if (it.uid == device.uid) updatedDev else it },
+                activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) updatedDev else st.activeDeviceDetail
+            )
+        }
+        viewModelScope.launch {
+            val res = repo.setDevicePowerExplicit(device, turnOn, readYandexWebCookies())
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка питания") } }
+            )
+        }
+    }
+
+    fun pressDeviceCustomButton(device: UnifiedDevice, button: DeviceCustomButton) {
+        viewModelScope.launch {
+            val res = repo.pressDeviceCustomButton(device, button, readYandexWebCookies())
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка кнопки") } }
+            )
+        }
+    }
+
+    // =========================================================================
+    // UGOOS X5M LOCAL ADB CONNECTION, UR02 BT REMOTE BATTERY & D-PAD CONTROL
+    // =========================================================================
+
+    fun saveAndConnectUgoosIp(rawIp: String) {
+        val clean = rawIp.trim().substringBefore(":")
+        if (clean.isBlank()) {
+            _state.update { it.copy(toastMessage = "Введите IP-адрес приставки Ugoos X5M") }
+            return
+        }
+        prefs.ugoosIp = clean
+        _state.update { it.copy(ugoosIp = clean, ugoosRemoteNote = null) }
+        refreshUgoosRemoteBattery(silent = false)
+    }
+
+    fun clearUgoosIp() {
+        prefs.ugoosIp = ""
+        _state.update {
+            it.copy(
+                ugoosIp = "",
+                ugoosRemoteNote = null,
+                discoveredUgoosBoxes = emptyList(),
+                toastMessage = "Подключение к Ugoos X5M сброшено"
+            )
+        }
+    }
+
+    fun scanUgoosBoxesOnLan() {
+        if (_state.value.isScanningUgoos) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isScanningUgoos = true,
+                    discoveredUgoosBoxes = emptyList(),
+                    ugoosRemoteNote = "Ищу Ugoos X5M в домашней сети Wi-Fi (порт 5555)..."
+                )
+            }
+            val found = repo.discoverUgoosBoxes()
+            if (found.size == 1) {
+                val box = found.first()
+                prefs.ugoosIp = box.ip
+                _state.update {
+                    it.copy(
+                        isScanningUgoos = false,
+                        discoveredUgoosBoxes = found,
+                        ugoosIp = box.ip,
+                        ugoosRemoteNote = null,
+                        toastMessage = "Найдена приставка ${box.model} (${box.ip})"
+                    )
+                }
+                refreshUgoosRemoteBattery(silent = false)
+            } else {
+                _state.update {
+                    it.copy(
+                        isScanningUgoos = false,
+                        discoveredUgoosBoxes = found,
+                        ugoosRemoteNote = if (found.isEmpty()) {
+                            "Ugoos X5M с портом 5555 не найден. Включите на приставке: Настройки → Настройки Ugoos → Отладка → ADB по сети, либо введите IP вручную."
+                        } else {
+                            "Найдено устройств: ${found.size} — выберите Ugoos X5M ниже."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshUgoosRemoteBattery(silent: Boolean = false) {
+        if (prefs.ugoosIp.isBlank()) {
+            if (!silent) _state.update { it.copy(toastMessage = "Сначала укажите IP-адрес Ugoos X5M") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isRefreshingUgoosBattery = true) }
+            val res = repo.refreshUgoosRemoteBattery()
+            res.fold(
+                onSuccess = { info ->
+                    val effectiveBatt = info.batteryPercent ?: prefs.getCachedUgoosRemoteBattery()
+                    val effectiveTs = if (info.batteryPercent != null) info.timestampSec else prefs.getCachedUgoosRemoteUpdatedSec()
+                    val remoteLabel = info.remoteName.ifBlank { prefs.getCachedUgoosRemoteName() }
+                    _state.update { st ->
+                        fun patch(d: UnifiedDevice): UnifiedDevice = if (repo.isUgoosSetTopBox(d)) {
+                            d.copy(
+                                battery = effectiveBatt ?: d.battery,
+                                lastUpdatedSec = effectiveTs ?: d.lastUpdatedSec
+                            )
+                        } else d
+                        st.copy(
+                            isRefreshingUgoosBattery = false,
+                            ugoosRemoteName = remoteLabel,
+                            ugoosRemoteNote = info.note.ifBlank { null },
+                            devices = st.devices.map(::patch),
+                            activeDeviceDetail = st.activeDeviceDetail?.let(::patch),
+                            toastMessage = when {
+                                silent -> st.toastMessage
+                                info.batteryPercent != null -> "Заряд пульта $remoteLabel: ${info.batteryPercent}%"
+                                else -> info.note.ifBlank { "Подключено к Ugoos X5M" }
+                            }
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val errText = err.message ?: "Не удалось подключиться к Ugoos X5M (${prefs.ugoosIp}:5555)"
+                    _state.update { st ->
+                        st.copy(
+                            isRefreshingUgoosBattery = false,
+                            ugoosRemoteNote = "Нет связи с ${prefs.ugoosIp}:5555 — проверьте, что приставка включена и активен «ADB по сети» ($errText)",
+                            toastMessage = if (silent) st.toastMessage else errText
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun sendUgoosKey(keyCode: Int, label: String) {
+        viewModelScope.launch {
+            val res = repo.sendUgoosKeyEvent(keyCode, label)
+            res.fold(
+                onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка отправки на Ugoos X5M") } }
+            )
+        }
+    }
+
+    // =========================================================================
+    // YANDEX SPEAKER CONTROLS (STOP PLAYBACK & SLEEP TIMER)
+    // =========================================================================
+
+    private fun readYandexWebCookies(): String? = runCatching {
+        val cm = android.webkit.CookieManager.getInstance()
+        listOf("https://iot.quasar.yandex.ru", "https://yandex.ru", "https://passport.yandex.ru")
+            .mapNotNull { cm.getCookie(it) }
+            .flatMap { it.split(";") }
+            .map { it.trim() }
+            .filter { it.contains("=") }
+            .associateBy { it.substringBefore("=") }
+            .values
+            .joinToString("; ")
+            .takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    fun stopSpeakerPlayback(device: UnifiedDevice) {
+        viewModelScope.launch {
+            val cookies = readYandexWebCookies()
+            val res = repo.stopSpeaker(device, cookies, _state.value.scenarios)
+            res.fold(
+                onSuccess = { msg ->
+                    _state.update { st ->
+                        st.copy(
+                            devices = st.devices.map {
+                                if (it.uid == device.uid) {
+                                    it.copy(
+                                        isOn = false,
+                                        statusText = "Ожидает",
+                                        speakerPlayback = it.speakerPlayback?.copy(isPlaying = false)
+                                    )
+                                } else it
+                            },
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == device.uid) {
+                                st.activeDeviceDetail.copy(
+                                    isOn = false,
+                                    statusText = "Ожидает",
+                                    speakerPlayback = st.activeDeviceDetail.speakerPlayback?.copy(isPlaying = false)
+                                )
+                            } else st.activeDeviceDetail,
+                            toastMessage = msg
+                        )
+                    }
+                },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Не удалось остановить колонку") } }
+            )
+        }
+    }
+
+    fun controlSpeakerMedia(device: UnifiedDevice, action: String) {
+        if (action == "play" || action == "pause") {
+            val nextPlaying = action == "play"
+            _state.update { st ->
+                fun patch(d: UnifiedDevice): UnifiedDevice = if (d.uid == device.uid) {
+                    val curPb = d.speakerPlayback ?: SpeakerPlaybackState()
+                    d.copy(
+                        isOn = nextPlaying,
+                        speakerPlayback = curPb.copy(isPlaying = nextPlaying)
+                    )
+                } else d
+                st.copy(
+                    devices = st.devices.map(::patch),
+                    activeDeviceDetail = st.activeDeviceDetail?.let(::patch)
+                )
+            }
+        }
+        viewModelScope.launch {
+            val cookies = readYandexWebCookies()
+            val res = repo.controlSpeakerPlayback(device, action, cookies)
+            res.fold(
+                onSuccess = { (msg, live) ->
+                    if (live != null) applySpeakerLiveState(device.uid, live)
+                    _state.update { it.copy(toastMessage = msg) }
+                    delay(700L)
+                    repo.probeSpeakerLive(device, cookies)?.let { refreshed ->
+                        applySpeakerLiveState(device.uid, refreshed)
+                    }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(toastMessage = err.message ?: "Ошибка управления колонкой") }
+                }
+            )
+        }
+    }
+
+    fun setSpeakerVolume(device: UnifiedDevice, level0to10: Int) {
+        val clamped = level0to10.coerceIn(0, 10)
+        val vol01 = clamped / 10.0
+        _state.update { st ->
+            fun patch(d: UnifiedDevice): UnifiedDevice = if (d.uid == device.uid) {
+                val curPb = d.speakerPlayback ?: SpeakerPlaybackState()
+                d.copy(speakerPlayback = curPb.copy(volume = vol01))
+            } else d
+            st.copy(
+                devices = st.devices.map(::patch),
+                activeDeviceDetail = st.activeDeviceDetail?.let(::patch)
+            )
+        }
+        viewModelScope.launch {
+            val cookies = readYandexWebCookies()
+            val res = repo.setSpeakerVolume(device, clamped, cookies)
+            res.fold(
+                onSuccess = { (msg, live) ->
+                    if (live != null) applySpeakerLiveState(device.uid, live)
+                    _state.update { it.copy(toastMessage = msg) }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(toastMessage = err.message ?: "Не удалось изменить громкость") }
+                }
+            )
+        }
+    }
+
+    fun sendSpeakerQuickAction(device: UnifiedDevice, phrase: String, toastMsg: String) {
+        viewModelScope.launch {
+            val cookies = readYandexWebCookies()
+            val res = repo.sendSpeakerPhrase(device, phrase, toastMsg, cookies)
+            res.fold(
+                onSuccess = { (msg, live) ->
+                    if (live != null) applySpeakerLiveState(device.uid, live)
+                    _state.update { it.copy(toastMessage = msg) }
+                    delay(1_200L)
+                    repo.probeSpeakerLive(device, cookies)?.let { refreshed ->
+                        applySpeakerLiveState(device.uid, refreshed)
+                    }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(toastMessage = err.message ?: "Не удалось отправить команду") }
+                }
+            )
+        }
+    }
+
+    fun refreshSpeakerNow(device: UnifiedDevice) {
+        viewModelScope.launch {
+            val live = repo.probeSpeakerLive(device, readYandexWebCookies())
+            if (live != null) {
+                applySpeakerLiveState(device.uid, live)
+            }
+        }
+    }
+
+    fun refreshPersistedSpeakerTimers() {
+        val now = System.currentTimeMillis()
+        val activeRecords = prefs.getSpeakerSleepTimerRecords(now)
+        prefs.saveSpeakerSleepTimerRecords(activeRecords)
+        _state.update { st ->
+            st.copy(
+                speakerSleepTimerRecords = activeRecords,
+                speakerSleepTimersEndAtMs = SpeakerSleepTimerLogic.toEndAtMap(activeRecords),
+                timerClockMs = now
+            )
+        }
+        if (activeRecords.isNotEmpty()) {
+            ensureSpeakerTimerTickerRunning()
+        }
+    }
+
+    fun setSpeakerSleepTimer(device: UnifiedDevice, minutes: Int) {
+        if (minutes <= 0) {
+            cancelSpeakerSleepTimer(device)
+            return
+        }
+        val now = System.currentTimeMillis()
+        val endAt = now + minutes * 60_000L
+        val yandexBinding = device.bindingFor(Ecosystem.YANDEX)
+        val isSpeaker = device.category == DeviceCategory.SPEAKER
+        val record = SpeakerSleepTimerRecord(
+            deviceUid = device.uid,
+            deviceName = device.name,
+            yandexDeviceId = yandexBinding?.externalId.orEmpty(),
+            yandexExtId = yandexBinding?.extraParams?.get("yandex_ext_id").orEmpty(),
+            endAtMs = endAt,
+            actionType = if (isSpeaker) {
+                SpeakerSleepTimerRecord.ACTION_TYPE_SPEAKER_STOP
+            } else {
+                SpeakerSleepTimerRecord.ACTION_TYPE_POWER_OFF
+            }
+        )
+        val nextRecords = prefs.getSpeakerSleepTimerRecords(now).toMutableMap().apply {
+            put(device.uid, record)
+        }
+        prefs.saveSpeakerSleepTimerRecords(nextRecords)
+        SpeakerSleepTimerScheduler.schedule(app, record)
+
+        _state.update { st ->
+            st.copy(
+                speakerSleepTimerRecords = nextRecords,
+                speakerSleepTimersEndAtMs = SpeakerSleepTimerLogic.toEndAtMap(nextRecords),
+                timerClockMs = now,
+                toastMessage = "Таймер отключения «${device.name}»: $minutes мин"
+            )
+        }
+        ensureSpeakerTimerTickerRunning()
+
+        // For Yandex speakers, also send native Alice sleep timer phrase if Quasar web session is active
+        if (isSpeaker) {
+            viewModelScope.launch {
+                val cookies = readYandexWebCookies()
+                val nativeRes = repo.sendSpeakerSleepTimerNative(device, minutes, cookies)
+                if (nativeRes.isSuccess) {
+                    _state.update {
+                        it.copy(toastMessage = "Таймер на $minutes мин установлен прямо на «${device.name}»")
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelSpeakerSleepTimer(device: UnifiedDevice) {
+        val now = System.currentTimeMillis()
+        val yandexBinding = device.bindingFor(Ecosystem.YANDEX)
+        val yandexId = yandexBinding?.externalId.orEmpty()
+        val extId = yandexBinding?.extraParams?.get("yandex_ext_id").orEmpty()
+        val currentRecords = prefs.getSpeakerSleepTimerRecords(now)
+        val removedKeys = currentRecords.filter { (uid, rec) ->
+            uid == device.uid ||
+                (yandexId.isNotBlank() && rec.yandexDeviceId == yandexId) ||
+                (extId.isNotBlank() && rec.yandexExtId.equals(extId, ignoreCase = true))
+        }.keys
+        val nextRecords = currentRecords - removedKeys
+        prefs.saveSpeakerSleepTimerRecords(nextRecords)
+        (removedKeys + device.uid).forEach { uid ->
+            SpeakerSleepTimerScheduler.cancel(app, uid)
+        }
+
+        _state.update { st ->
+            st.copy(
+                speakerSleepTimerRecords = nextRecords,
+                speakerSleepTimersEndAtMs = SpeakerSleepTimerLogic.toEndAtMap(nextRecords),
+                timerClockMs = now,
+                toastMessage = "Таймер отключения «${device.name}» отменён"
+            )
+        }
+        if (device.category == DeviceCategory.SPEAKER) {
+            viewModelScope.launch {
+                val cookies = readYandexWebCookies()
+                repo.sendSpeakerSleepTimerNative(device, 0, cookies)
+            }
+        }
+    }
+
+    private fun ensureSpeakerTimerTickerRunning() {
+        if (speakerTimerTickJob?.isActive == true) return
+        speakerTimerTickJob = viewModelScope.launch {
+            while (true) {
+                val timers = _state.value.speakerSleepTimersEndAtMs
+                if (timers.isEmpty()) break
+                val now = System.currentTimeMillis()
+                val expiredUids = timers.filterValues { it <= now }.keys
+                if (expiredUids.isNotEmpty()) {
+                    val expiredRecords = _state.value.speakerSleepTimerRecords.filterKeys { it in expiredUids }
+                    val remainingRecords = _state.value.speakerSleepTimerRecords - expiredUids
+                    prefs.saveSpeakerSleepTimerRecords(remainingRecords)
+                    expiredUids.forEach { uid ->
+                        SpeakerSleepTimerScheduler.cancel(app, uid)
+                    }
+                    _state.update { st ->
+                        st.copy(
+                            speakerSleepTimerRecords = remainingRecords,
+                            speakerSleepTimersEndAtMs = SpeakerSleepTimerLogic.toEndAtMap(remainingRecords),
+                            timerClockMs = now
+                        )
+                    }
+                    expiredUids.forEach { uid ->
+                        val rec = expiredRecords[uid]
+                        _state.value.devices.firstOrNull { it.uid == uid }?.let { dev ->
+                            if (rec?.actionType == SpeakerSleepTimerRecord.ACTION_TYPE_POWER_OFF ||
+                                dev.category != DeviceCategory.SPEAKER
+                            ) {
+                                sendDevicePowerExplicit(dev, turnOn = false)
+                            } else {
+                                stopSpeakerPlayback(dev)
+                            }
+                        }
+                    }
+                } else {
+                    _state.update { it.copy(timerClockMs = now) }
+                }
+                delay(1_000L)
+            }
+        }
+    }
+
+    // =========================================================================
+    // SCENARIOS
+    // =========================================================================
+
+    fun runScenario(scenario: SmartScenario) {
+        viewModelScope.launch {
+            val res = repo.runScenario(scenario, _state.value.devices)
+            res.fold(
+                onSuccess = { msg ->
+                    _state.update { it.copy(toastMessage = msg) }
+                    syncAll()
+                },
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message) } }
+            )
+        }
+    }
+
+    fun saveCustomScenario(scenario: SmartScenario) {
+        val current = prefs.getCustomScenarios().toMutableList()
+        val idx = current.indexOfFirst { it.id == scenario.id }
+        if (idx >= 0) current[idx] = scenario else current.add(0, scenario)
+        prefs.saveCustomScenarios(current)
+        _state.update { it.copy(toastMessage = "Сценарий «${scenario.name}» сохранён") }
+        syncAll()
+    }
+
+    fun deleteCustomScenario(scenarioId: String) {
+        val current = prefs.getCustomScenarios().filterNot { it.id == scenarioId }
+        prefs.saveCustomScenarios(current)
+        _state.update { it.copy(toastMessage = "Сценарий удалён") }
+        syncAll()
+    }
+
+    // =========================================================================
+    // CREDENTIALS & CAMERAS
+    // =========================================================================
+
+    fun saveYandexToken(token: String) {
+        prefs.yandexToken = token
+        syncAll()
+    }
+
+    fun saveTuyaCreds(accessId: String, secret: String, uid: String, region: String) {
+        prefs.tuyaAccessId = accessId
+        prefs.tuyaAccessSecret = secret
+        prefs.tuyaUid = uid
+        prefs.tuyaRegion = region
+        syncAll()
+    }
+
+    fun startTuyaQrLogin(userCode: String) {
+        val clean = userCode.trim()
+        if (clean.isBlank()) {
+            _state.update { it.copy(toastMessage = "Введите Код пользователя из Tuya Smart") }
+            return
+        }
+        prefs.tuyaUserCode = clean
+        tuyaQrPollJob?.cancel()
+        viewModelScope.launch {
+            _state.update { it.copy(isRequestingTuyaQr = true) }
+            val res = repo.tuyaSharing.requestQrCode(clean)
+            res.fold(
+                onSuccess = { challenge ->
+                    _state.update {
+                        it.copy(
+                            isRequestingTuyaQr = false,
+                            pendingTuyaQr = challenge
+                        )
+                    }
+                    startTuyaQrAutoPolling(challenge)
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            isRequestingTuyaQr = false,
+                            toastMessage = err.message ?: "Не удалось получить QR-код Tuya"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun startTuyaQrAutoPolling(challenge: TuyaQrChallenge) {
+        tuyaQrPollJob?.cancel()
+        tuyaQrPollJob = viewModelScope.launch {
+            repeat(90) { // up to 3 minutes
+                delay(2_000L)
+                if (_state.value.pendingTuyaQr?.qrToken != challenge.qrToken) return@launch
+                val res = repo.tuyaSharing.pollLoginResult(challenge.userCode, challenge.qrToken)
+                val session = res.getOrNull()
+                if (session != null) {
+                    prefs.saveTuyaSharingSession(session)
+                    _state.update {
+                        it.copy(
+                            pendingTuyaQr = null,
+                            toastMessage = "Tuya Smart подключён! Загружаю Breaker и датчики..."
+                        )
+                    }
+                    syncAll()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun checkTuyaQrNow() {
+        val challenge = _state.value.pendingTuyaQr ?: return
+        viewModelScope.launch {
+            val res = repo.tuyaSharing.pollLoginResult(challenge.userCode, challenge.qrToken)
+            res.fold(
+                onSuccess = { session ->
+                    if (session != null) {
+                        tuyaQrPollJob?.cancel()
+                        prefs.saveTuyaSharingSession(session)
+                        _state.update {
+                            it.copy(
+                                pendingTuyaQr = null,
+                                toastMessage = "Tuya Smart подключён! Загружаю Breaker и датчики..."
+                            )
+                        }
+                        syncAll()
+                    } else {
+                        _state.update { it.copy(toastMessage = "Ожидаю подтверждение QR в приложении Tuya Smart...") }
+                    }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(toastMessage = "Tuya QR: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun dismissTuyaQr() {
+        tuyaQrPollJob?.cancel()
+        _state.update { it.copy(pendingTuyaQr = null) }
+    }
+
+    fun logoutTuyaSharing() {
+        tuyaQrPollJob?.cancel()
+        prefs.saveTuyaSharingSession(null)
+        _state.update { it.copy(pendingTuyaQr = null, toastMessage = "Сессия Tuya Smart очищена") }
+        syncAll()
+    }
+
+    fun saveXiaomiCreds(
+        user: String,
+        pass: String,
+        server: String,
+        userId: String,
+        serviceToken: String,
+        ssecurity: String
+    ) {
+        prefs.xiaomiUsername = user
+        prefs.xiaomiPassword = pass
+        prefs.xiaomiServer = server.ifBlank { "ru" }
+        prefs.xiaomiUserId = userId
+        prefs.xiaomiServiceToken = serviceToken
+        prefs.xiaomiSsecurity = ssecurity
+        syncAll()
+    }
+
+    fun toggleXiaomiRegion(region: String) {
+        val code = region.lowercase()
+        val current = prefs.getXiaomiRegions().toMutableList()
+        if (code in current) {
+            if (current.size > 1) current.remove(code)
+        } else {
+            current.add(code)
+        }
+        prefs.saveXiaomiRegions(current)
+        _state.update { it.copy(xiaomiRegions = current) }
+        if (prefs.xiaomiServiceToken.isNotBlank() || prefs.xiaomiPassToken.isNotBlank()) {
+            syncAll()
+        }
+    }
+
+    fun openXiaomiWebLogin() {
+        _state.update { it.copy(pendingXiaomiVerificationUrl = com.antigravity.unihome.connectors.XiaomiCloudConnector.WEB_LOGIN_URL) }
+    }
+
+    fun dismissXiaomiVerification() {
+        _state.update { it.copy(pendingXiaomiVerificationUrl = null) }
+    }
+
+    fun completeXiaomiWebLogin(userId: String, passToken: String) {
+        viewModelScope.launch {
+            _state.update { it.copy(pendingXiaomiVerificationUrl = null, isSyncing = true) }
+            val res = repo.xiaomi.loginWithPassToken(userId, passToken, prefs.xiaomiDeviceId)
+            res.fold(
+                onSuccess = { session ->
+                    prefs.xiaomiUserId = session.userId
+                    prefs.xiaomiServiceToken = session.serviceToken
+                    prefs.xiaomiSsecurity = session.ssecurity
+                    prefs.xiaomiPassToken = passToken
+                    _state.update { it.copy(toastMessage = "Xiaomi ID подключён! Загружаю Global + Китай...") }
+                    syncAll()
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            isSyncing = false,
+                            toastMessage = "Xiaomi вход: ${err.message}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun logoutXiaomi() {
+        prefs.xiaomiUserId = ""
+        prefs.xiaomiServiceToken = ""
+        prefs.xiaomiSsecurity = ""
+        prefs.xiaomiPassToken = ""
+        prefs.xiaomiPassword = ""
+        _state.update { it.copy(toastMessage = "Сессия Xiaomi очищена") }
+        syncAll()
+    }
+
+    fun saveMideaCreds(email: String, pass: String) {
+        val cleanEmail = email.trim()
+        if (cleanEmail != prefs.mideaEmail || pass != prefs.mideaPassword) {
+            prefs.clearMideaSession()
+            repo.clearMideaCache()
+        }
+        prefs.mideaEmail = cleanEmail
+        prefs.mideaPassword = pass
+        _state.update { it.copy(toastMessage = "Подключаюсь к Midea SmartHome...") }
+        syncAll()
+    }
+
+    fun logoutMidea() {
+        prefs.mideaEmail = ""
+        prefs.mideaPassword = ""
+        prefs.clearMideaSession()
+        repo.clearMideaCache()
+        _state.update { it.copy(toastMessage = "Сессия Midea SmartHome отключена") }
+        syncAll()
+    }
+
+    fun saveSauresCreds(email: String, pass: String) {
+        prefs.sauresEmail = email
+        prefs.sauresPassword = pass
+        prefs.clearSauresSession()
+        repo.clearSauresCache()
+        _state.update { it.copy(toastMessage = "Подключаюсь к SAURES...") }
+        syncAll()
+    }
+
+    fun logoutSaures() {
+        prefs.sauresEmail = ""
+        prefs.sauresPassword = ""
+        prefs.clearSauresSession()
+        repo.clearSauresCache()
+        _state.update { it.copy(toastMessage = "Сессия SAURES отключена") }
+        syncAll()
+    }
+
+    // =========================================================================
+    // PRIVATE GITHUB UPDATER & AUTO-UPDATE
+    // =========================================================================
+
+    fun toggleAutoUpdate(enabled: Boolean) {
+        prefs.autoUpdateEnabled = enabled
+        _state.update {
+            it.copy(
+                autoUpdateEnabled = enabled,
+                toastMessage = if (enabled) "Автообновление включено" else "Автообновление выключено"
+            )
+        }
+    }
+
+    fun saveUpdateRepoSettings(repoSlug: String, token: String) {
+        if (repoSlug.isNotBlank()) prefs.githubUpdateRepo = repoSlug
+        if (token.isNotBlank()) prefs.githubUpdateToken = token
+        _state.update { it.copy(toastMessage = "Настройки обновлений сохранены") }
+        checkForUpdates(silent = false)
+    }
+
+    fun dismissUpdateBanner() {
+        _state.update { it.copy(dismissUpdateBanner = true) }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_state.value.isCheckingUpdate || _state.value.isDownloadingUpdate) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isCheckingUpdate = true,
+                    updateStatusMessage = "Проверяю обновления на GitHub..."
+                )
+            }
+            val res = AppUpdater.checkLatestRelease(
+                repo = prefs.githubUpdateRepo,
+                token = prefs.githubUpdateToken,
+                currentVersion = BuildConfig.VERSION_NAME
+            )
+            res.fold(
+                onSuccess = { rel ->
+                    val statusMsg = if (rel.hasUpdate) {
+                        "Доступна новая версия ${rel.tagName} (установлена v${BuildConfig.VERSION_NAME})"
+                    } else {
+                        "Установлена актуальная версия v${BuildConfig.VERSION_NAME}"
+                    }
+                    _state.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = rel,
+                            updateStatusMessage = statusMsg,
+                            dismissUpdateBanner = if (rel.hasUpdate) false else it.dismissUpdateBanner,
+                            toastMessage = if (!silent) statusMsg else it.toastMessage
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val errMsg = err.message ?: "Не удалось проверить обновления"
+                    _state.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            updateStatusMessage = "Ошибка проверки: $errMsg",
+                            toastMessage = if (!silent) "Обновление: $errMsg" else it.toastMessage
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: android.content.Context) {
+        val rel = _state.value.availableUpdate ?: return
+        if (_state.value.isDownloadingUpdate) return
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isDownloadingUpdate = true,
+                    updateDownloadProgress = 0,
+                    updateStatusMessage = "Скачиваю ${rel.tagName}..."
+                )
+            }
+            val dl = AppUpdater.downloadApk(
+                context = context,
+                release = rel,
+                token = prefs.githubUpdateToken,
+                onProgress = { pct ->
+                    _state.update {
+                        it.copy(
+                            updateDownloadProgress = pct,
+                            updateStatusMessage = "Скачиваю ${rel.tagName}: $pct%"
+                        )
+                    }
+                }
+            )
+            dl.fold(
+                onSuccess = { apkFile ->
+                    _state.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateDownloadProgress = 100,
+                            updateStatusMessage = "Скачано! Открываю установщик Android..."
+                        )
+                    }
+                    val started = runCatching { AppUpdater.launchApkInstaller(context, apkFile) }.getOrDefault(false)
+                    if (!started) {
+                        _state.update {
+                            it.copy(
+                                toastMessage = "Разрешите установку из UniHome в открывшихся настройках и нажмите «Установить» ещё раз"
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Не удалось скачать APK"
+                    _state.update {
+                        it.copy(
+                            isDownloadingUpdate = false,
+                            updateStatusMessage = "Ошибка загрузки: $msg",
+                            toastMessage = "Ошибка загрузки: $msg"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    // =========================================================================
+    // ENCRYPTED FAMILY PROFILE EXPORT / IMPORT (ALL 6 ECOSYSTEMS IN 1 TAP)
+    // =========================================================================
+
+    fun exportFamilyProfileBlob(pin: String): Result<String> {
+        return runCatching { FamilyProfileManager.exportFromPrefs(prefs, pin) }
+    }
+
+    fun exportFamilyProfileFile(context: android.content.Context, pin: String): Result<File> {
+        return runCatching {
+            val blob = FamilyProfileManager.exportFromPrefs(prefs, pin)
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, "UniHome-Family-Profile.unihome")
+            file.writeText(blob, Charsets.UTF_8)
+            file
+        }
+    }
+
+    fun importFamilyProfile(rawBlob: String, pin: String) {
+        val res = runCatching { FamilyProfileManager.importIntoPrefs(prefs, rawBlob, pin) }
+        res.fold(
+            onSuccess = { count ->
+                repo.clearMideaCache()
+                repo.clearSauresCache()
+                _state.update {
+                    it.copy(
+                        cameras = prefs.getCameras(),
+                        customRooms = prefs.getCustomRooms(),
+                        xiaomiRegions = prefs.getXiaomiRegions(),
+                        dedupEnabled = prefs.deduplicationEnabled,
+                        autoUpdateEnabled = prefs.autoUpdateEnabled,
+                        toastMessage = "Семейный профиль загружен! Восстановлено экосистем: $count. Синхронизирую..."
+                    )
+                }
+                syncAll()
+            },
+            onFailure = { err ->
+                _state.update {
+                    it.copy(toastMessage = err.message ?: "Ошибка импорта семейного профиля")
+                }
+            }
+        )
+    }
+
+    fun resolveCameraConfig(device: UnifiedDevice): CameraConfig? =
+        findMatchingCameraConfig(device, _state.value.cameras)
+
+    fun saveCameraConfig(updated: CameraConfig) {
+        val current = prefs.getCameras().toMutableList()
+        val idx = current.indexOfFirst { it.id == updated.id }
+        if (idx >= 0) current[idx] = updated else current.add(updated)
+        prefs.saveCameras(current)
+        _state.update { it.copy(cameras = current, toastMessage = "Камера «${updated.name}» сохранена") }
+        syncAll()
+    }
+
+    fun discoverOnvifCameras() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningOnvif = true, discoveredCameras = emptyList()) }
+            val found = repo.onvif.discoverOnvifCameras()
+            _state.update {
+                it.copy(
+                    isScanningOnvif = false,
+                    discoveredCameras = found,
+                    toastMessage = if (found.isEmpty()) {
+                        "ONVIF-камеры в текущей сети не найдены (проверьте Wi-Fi / VPN)"
+                    } else {
+                        "Найдено ONVIF камер: ${found.size}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun fetchOnvifRtspForCamera(camera: CameraConfig, onResolved: (String) -> Unit) {
+        viewModelScope.launch {
+            val res = repo.onvif.fetchRtspStreamUri(camera.onvifUrl, camera.username, camera.password)
+            res.fold(
+                onSuccess = { rtsp ->
+                    val updated = camera.copy(rtspUrl = rtsp)
+                    saveCameraConfig(updated)
+                    onResolved(rtsp)
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(toastMessage = "ONVIF RTSP: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    @Volatile private var lastPtzTimeMs: Long = 0L
+
+    fun movePtz(camera: CameraConfig, panX: Float, tiltY: Float) {
+        val now = System.currentTimeMillis()
+        if (now - lastPtzTimeMs < 180L) return
+        lastPtzTimeMs = now
+
+        viewModelScope.launch {
+            if (camera.onvifUrl.isNotBlank()) {
+                val res = repo.onvif.movePtzStep(camera.onvifUrl, camera.username, camera.password, panX, tiltY)
+                res.onFailure { err ->
+                    _state.update { it.copy(toastMessage = "ONVIF PTZ: ${err.message}") }
+                }
+                return@launch
+            }
+
+            if (camera.ecosystem == Ecosystem.MI_HOME && camera.xiaomiDid.isNotBlank()) {
+                // 1. Primary path: Direct binary MISS P2P cmdMotorReq (0x112) over active go2rtc stream!
+                val missRes = app.go2rtcEngine.moveXiaomiPtz(
+                    did = camera.xiaomiDid,
+                    panX = panX,
+                    tiltY = tiltY
+                )
+                if (missRes.isSuccess) return@launch
+
+                // 2. Fallback to Xiaomi Cloud RPC for older models that don't use MISS PTZ
+                val session = currentXiaomiSession()
+                if (session == null) {
+                    _state.update { it.copy(toastMessage = missRes.exceptionOrNull()?.message ?: "Войдите в Xiaomi ID") }
+                    return@launch
+                }
+                val server = camera.xiaomiServer.ifBlank { "ru" }
+                val res = repo.xiaomi.moveCameraPtz(
+                    session = session,
+                    server = server,
+                    did = camera.xiaomiDid,
+                    model = camera.xiaomiModel,
+                    panX = panX,
+                    tiltY = tiltY
+                )
+                res.onFailure {
+                    _state.update {
+                        it.copy(
+                            toastMessage = missRes.exceptionOrNull()?.message
+                                ?: "Запустите Live P2P, чтобы вращать C300"
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            _state.update { it.copy(toastMessage = "Для PTZ укажите ONVIF URL или подключите Xiaomi") }
+        }
+    }
+
+    // --- Xiaomi Smart Camera C300 Live Cloud HLS/RTSP & MIoT Controls ---
+    private fun currentXiaomiSession(): XiaomiAuthSession? {
+        if (prefs.xiaomiUserId.isBlank() || prefs.xiaomiServiceToken.isBlank() || prefs.xiaomiSsecurity.isBlank()) {
+            return null
+        }
+        return XiaomiAuthSession(prefs.xiaomiUserId, prefs.xiaomiServiceToken, prefs.xiaomiSsecurity, prefs.xiaomiPassToken)
+    }
+
+    fun startXiaomiCloudStream(camera: CameraConfig) {
+        val session = currentXiaomiSession()
+        if (session == null || camera.xiaomiDid.isBlank()) {
+            _state.update { it.copy(toastMessage = "Сначала войдите в Xiaomi ID и нажмите «Обновить всё»") }
+            return
+        }
+        val server = camera.xiaomiServer.ifBlank { "ru" }
+        viewModelScope.launch {
+            _state.update { it.copy(loadingCameraIds = it.loadingCameraIds + camera.id) }
+            // Fetch MIoT controls state in parallel
+            launch {
+                repo.xiaomi.fetchCameraState(session, server, camera.xiaomiDid, camera.xiaomiModel)
+                    .onSuccess { camState ->
+                        _state.update { it.copy(xiaomiCameraStates = it.xiaomiCameraStates + (camera.id to camState)) }
+                    }
+            }
+
+            // 1. Primary path: Embedded native Xiaomi MISS / CS2 P2P engine (works without VPN / blocked RU cloud relays!)
+            if (session.passToken.isNotBlank()) {
+                val p2pRes = app.go2rtcEngine.ensureStreamReady(
+                    userId = session.userId,
+                    passToken = session.passToken,
+                    camera = camera
+                )
+                if (p2pRes.isSuccess) {
+                    val localRtsp = p2pRes.getOrThrow()
+                    _state.update {
+                        it.copy(
+                            loadingCameraIds = it.loadingCameraIds - camera.id,
+                            activeCloudStreams = it.activeCloudStreams + (
+                                camera.id to XiaomiCameraStreamResult(
+                                    streamUrl = localRtsp,
+                                    protocol = "P2P",
+                                    stopSiid = -1,
+                                    stopAiid = -1
+                                )
+                            ),
+                            toastMessage = "Подключён прямой Xiaomi P2P поток ${camera.name}"
+                        )
+                    }
+                    return@launch
+                }
+            }
+
+            // 2. Fallback: Xiaomi Cloud MIoT HLS/RTSP
+            val res = repo.xiaomi.startCameraCloudStream(session, server, camera.xiaomiDid, camera.xiaomiModel)
+            res.fold(
+                onSuccess = { stream ->
+                    _state.update {
+                        it.copy(
+                            loadingCameraIds = it.loadingCameraIds - camera.id,
+                            activeCloudStreams = it.activeCloudStreams + (camera.id to stream),
+                            toastMessage = "Подключён ${stream.protocol}-поток ${camera.name}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            loadingCameraIds = it.loadingCameraIds - camera.id,
+                            toastMessage = err.message ?: "Не удалось получить видеопоток C300"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun stopXiaomiCloudStream(camera: CameraConfig) {
+        val active = _state.value.activeCloudStreams[camera.id]
+        _state.update { it.copy(activeCloudStreams = it.activeCloudStreams - camera.id) }
+        val session = currentXiaomiSession() ?: return
+        if (active != null && active.stopSiid > 0 && camera.xiaomiDid.isNotBlank()) {
+            val server = camera.xiaomiServer.ifBlank { "ru" }
+            viewModelScope.launch {
+                repo.xiaomi.stopCameraCloudStream(session, server, camera.xiaomiDid, active.stopSiid, active.stopAiid)
+            }
+        }
+    }
+
+    fun toggleXiaomiCameraPower(camera: CameraConfig) {
+        val session = currentXiaomiSession() ?: return
+        if (camera.xiaomiDid.isBlank()) return
+        val cur = _state.value.xiaomiCameraStates[camera.id] ?: XiaomiCameraState()
+        val nextOn = !cur.isOn
+        val server = camera.xiaomiServer.ifBlank { "ru" }
+        _state.update { it.copy(xiaomiCameraStates = it.xiaomiCameraStates + (camera.id to cur.copy(isOn = nextOn))) }
+        viewModelScope.launch {
+            repo.xiaomi.setCameraControlBool(session, server, camera.xiaomiDid, camera.xiaomiModel, "on", nextOn)
+                .fold(
+                    onSuccess = { _state.update { it.copy(toastMessage = if (nextOn) "Камера C300 включена" else "Камера C300 в режиме сна") } },
+                    onFailure = { err -> _state.update { it.copy(toastMessage = "Ошибка: ${err.message}") } }
+                )
+        }
+    }
+
+    fun toggleXiaomiCameraTracking(camera: CameraConfig) {
+        val session = currentXiaomiSession() ?: return
+        if (camera.xiaomiDid.isBlank()) return
+        val cur = _state.value.xiaomiCameraStates[camera.id] ?: XiaomiCameraState()
+        val nextTrack = !cur.motionTracking
+        val server = camera.xiaomiServer.ifBlank { "ru" }
+        _state.update { it.copy(xiaomiCameraStates = it.xiaomiCameraStates + (camera.id to cur.copy(motionTracking = nextTrack))) }
+        viewModelScope.launch {
+            repo.xiaomi.setCameraControlBool(session, server, camera.xiaomiDid, camera.xiaomiModel, "tracking", nextTrack)
+                .fold(
+                    onSuccess = { _state.update { it.copy(toastMessage = if (nextTrack) "Слежение за движением ВКЛ" else "Слежение ВЫКЛ") } },
+                    onFailure = { err -> _state.update { it.copy(toastMessage = "Ошибка: ${err.message}") } }
+                )
+        }
+    }
+
+    fun cycleXiaomiNightVision(camera: CameraConfig) {
+        val session = currentXiaomiSession() ?: return
+        if (camera.xiaomiDid.isBlank()) return
+        val cur = _state.value.xiaomiCameraStates[camera.id] ?: XiaomiCameraState()
+        val nextMode = (cur.nightShot + 1) % 3
+        val server = camera.xiaomiServer.ifBlank { "ru" }
+        _state.update { it.copy(xiaomiCameraStates = it.xiaomiCameraStates + (camera.id to cur.copy(nightShot = nextMode))) }
+        viewModelScope.launch {
+            repo.xiaomi.setCameraNightShot(session, server, camera.xiaomiDid, camera.xiaomiModel, nextMode)
+                .fold(
+                    onSuccess = {
+                        val label = when (nextMode) { 0 -> "Авто"; 1 -> "Выкл"; else -> "Вкл" }
+                        _state.update { it.copy(toastMessage = "Ночной режим C300: $label") }
+                    },
+                    onFailure = { err -> _state.update { it.copy(toastMessage = "Ошибка: ${err.message}") } }
+                )
+        }
+    }
+
+    fun calibrateXiaomiCamera(camera: CameraConfig) {
+        val session = currentXiaomiSession() ?: return
+        if (camera.xiaomiDid.isBlank()) return
+        val server = camera.xiaomiServer.ifBlank { "ru" }
+        viewModelScope.launch {
+            repo.xiaomi.calibrateCameraPtz(session, server, camera.xiaomiDid, camera.xiaomiModel)
+                .fold(
+                    onSuccess = { _state.update { it.copy(toastMessage = "Калибровка PTZ запущена") } },
+                    onFailure = { err -> _state.update { it.copy(toastMessage = "Калибровка: ${err.message}") } }
+                )
+        }
+    }
+
+    fun refreshXiaomiLocksViaBle(silent: Boolean = false) {
+        if (_state.value.isSyncingBleLock) return
+        if (!app.bleConnector.hasBluetoothPermissions()) {
+            if (!silent) {
+                _state.update { it.copy(toastMessage = "Разрешите доступ к «Устройствам поблизости» (Bluetooth) в настройках") }
+            }
+            return
+        }
+        val locks = _state.value.devices.filter { it.category == DeviceCategory.DOOR_LOCK }
+        if (locks.isEmpty()) return
+
+        viewModelScope.launch {
+            _state.update { it.copy(isSyncingBleLock = true) }
+            var anyUpdated = false
+            var lastErr: String? = null
+            for (lock in locks) {
+                val miBinding = lock.bindingFor(Ecosystem.MI_HOME)
+                val mac = miBinding?.extraParams?.get("mac").orEmpty()
+                val beaconKey = miBinding?.extraParams?.get("beaconkey")
+                val res = app.bleConnector.syncXiaomiLockViaBle(
+                    targetMac = mac,
+                    beaconKeyHex = beaconKey
+                )
+                res.fold(
+                    onSuccess = { ble ->
+                        anyUpdated = true
+                        val newBatt = ble.batteryPercent ?: lock.battery ?: prefs.getCachedLockBattery(lock.uid)
+                        val newStatus = buildString {
+                            append(if (ble.connectedOverGatt) "BT подключён" else "BT рядом (${ble.rssi} dBm)")
+                            ble.lockStateText?.let { append(" • $it") }
+                                ?: ble.doorStateText?.let { append(" • $it") }
+                        }
+                        prefs.saveCachedLockTelemetry(lock.uid, newBatt, newStatus)
+                        _state.update { st ->
+                            val updatedList = st.devices.map { d ->
+                                if (d.uid == lock.uid) {
+                                    d.copy(
+                                        isOnline = true,
+                                        battery = newBatt,
+                                        statusText = newStatus
+                                    )
+                                } else d
+                            }
+                            val updatedDetail = st.activeDeviceDetail?.let { act ->
+                                updatedList.firstOrNull { it.uid == act.uid }
+                            }
+                            st.copy(
+                                devices = updatedList,
+                                activeDeviceDetail = updatedDetail
+                            )
+                        }
+                    },
+                    onFailure = { e ->
+                        lastErr = e.message
+                    }
+                )
+            }
+            _state.update { st ->
+                st.copy(
+                    isSyncingBleLock = false,
+                    toastMessage = when {
+                        !silent && anyUpdated -> "Статус замка обновлён по Bluetooth"
+                        !silent && lastErr != null -> lastErr
+                        else -> st.toastMessage
+                    }
+                )
+            }
+        }
+    }
+
+    fun scanXiaomiBle() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningBle = true, discoveredBle = emptyList()) }
+            val res = app.bleConnector.scanNearbyXiaomiBle()
+            res.fold(
+                onSuccess = { list ->
+                    _state.update {
+                        it.copy(
+                            isScanningBle = false,
+                            discoveredBle = list,
+                            toastMessage = if (list.isEmpty()) "Рядом нет Xiaomi BLE-устройств" else "Найдено BLE: ${list.size}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update { it.copy(isScanningBle = false, toastMessage = err.message) }
+                }
+            )
+        }
+    }
+
+    companion object {
+        fun findMatchingCameraConfig(device: UnifiedDevice, cameras: List<CameraConfig>): CameraConfig? {
+            val xiaomiDid = device.bindingFor(Ecosystem.MI_HOME)?.externalId.orEmpty()
+            if (xiaomiDid.isNotBlank()) {
+                cameras.firstOrNull { it.xiaomiDid == xiaomiDid }?.let { return it }
+            }
+            cameras.firstOrNull { it.id == device.uid }?.let { return it }
+            cameras.firstOrNull { cam ->
+                cam.ecosystem == device.primarySource && cam.home == device.home
+            }?.let { return it }
+            val firstToken = device.name.substringBefore(" ").trim()
+            if (firstToken.length >= 3) {
+                cameras.firstOrNull { cam ->
+                    cam.name.contains(firstToken, ignoreCase = true) ||
+                        device.name.contains(cam.name.substringBefore(" "), ignoreCase = true)
+                }?.let { return it }
+            }
+            return cameras.firstOrNull { it.ecosystem == device.primarySource }
+        }
+    }
+}

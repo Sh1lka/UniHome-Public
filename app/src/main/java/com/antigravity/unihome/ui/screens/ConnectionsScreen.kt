@@ -1,0 +1,1277 @@
+package com.antigravity.unihome.ui.screens
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Log
+import android.view.ViewGroup
+import android.widget.Toast
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import com.antigravity.unihome.BuildConfig
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.MergeType
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import com.antigravity.unihome.connectors.TuyaQrChallenge
+import com.antigravity.unihome.connectors.XiaomiCloudConnector
+import com.antigravity.unihome.connectors.YandexIoTConnector
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.antigravity.unihome.model.ConnectorStatus
+import com.antigravity.unihome.model.Ecosystem
+import com.antigravity.unihome.ui.UniHomeUiState
+import com.antigravity.unihome.ui.UniHomeViewModel
+import com.antigravity.unihome.ui.components.NativeAppLauncher
+import com.antigravity.unihome.ui.theme.*
+
+@Composable
+fun ConnectionsScreen(
+    state: UniHomeUiState,
+    viewModel: UniHomeViewModel,
+    onOpenCamerasTab: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = viewModel.prefs
+
+    var yandexToken by remember { mutableStateOf(prefs.yandexToken) }
+    var showYandexWebLogin by remember { mutableStateOf(false) }
+
+    var tuyaUserCode by remember { mutableStateOf(prefs.tuyaUserCode) }
+    var showTuyaAdvanced by remember { mutableStateOf(false) }
+    var tuyaAccessId by remember { mutableStateOf(prefs.tuyaAccessId) }
+    var tuyaSecret by remember { mutableStateOf(prefs.tuyaAccessSecret) }
+    var tuyaUid by remember { mutableStateOf(prefs.tuyaUid) }
+    var tuyaRegion by remember { mutableStateOf(prefs.tuyaRegion) }
+
+    var miUser by remember { mutableStateOf(prefs.xiaomiUsername) }
+    var miPass by remember { mutableStateOf(prefs.xiaomiPassword) }
+    var miServer by remember { mutableStateOf(prefs.xiaomiServer) }
+    var miUserId by remember { mutableStateOf(prefs.xiaomiUserId) }
+    var miToken by remember { mutableStateOf(prefs.xiaomiServiceToken) }
+    var miSsec by remember { mutableStateOf(prefs.xiaomiSsecurity) }
+    var showMiAdvanced by remember { mutableStateOf(false) }
+
+    var mideaEmail by remember { mutableStateOf(prefs.mideaEmail) }
+    var mideaPass by remember { mutableStateOf(prefs.mideaPassword) }
+
+    var sauresEmail by remember { mutableStateOf(prefs.sauresEmail) }
+    var sauresPass by remember { mutableStateOf(prefs.sauresPassword) }
+
+    var familyPin by remember { mutableStateOf("") }
+    var showUpdateAdvanced by remember { mutableStateOf(false) }
+    var updateRepo by remember { mutableStateOf(prefs.githubUpdateRepo) }
+    var updateToken by remember { mutableStateOf(prefs.githubUpdateToken) }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val content = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (content.isNullOrBlank()) {
+                Toast.makeText(context, "Не удалось прочитать файл профиля", Toast.LENGTH_SHORT).show()
+            } else {
+                viewModel.importFamilyProfile(content, familyPin)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgObsidian)
+    ) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgObsidian)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("Подключения", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Все экосистемы умного дома", color = TextSecondary, fontSize = 12.sp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { viewModel.reopenOnboarding() }) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = "Мастер настройки", tint = AccentCyan)
+                }
+                Button(
+                    onClick = { viewModel.syncAll() },
+                    enabled = !state.isSyncing,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                ) {
+                    Text(if (state.isSyncing) "Синхр..." else "Обновить всё", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Smart Deduplication Toggle
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.MergeType, contentDescription = null, tint = AccentEmerald)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Умное объединение дубликатов", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Склеивает одинаковые устройства (например Tuya+Яндекс, Midea+Яндекс, Mi Home+Яндекс) в одну карточку.",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Switch(
+                            checked = state.dedupEnabled,
+                            onCheckedChange = { viewModel.setDeduplication(it) }
+                        )
+                    }
+                }
+            }
+
+            // PRIVATE GITHUB UPDATES & AUTO-UPDATE
+            item {
+                val rel = state.availableUpdate
+                val hasNew = rel?.hasUpdate == true
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, if (hasNew) AccentEmerald.copy(alpha = 0.7f) else AccentCyan.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (hasNew) Icons.Rounded.SystemUpdate else Icons.Rounded.CloudDone,
+                                contentDescription = null,
+                                tint = if (hasNew) AccentEmerald else AccentCyan,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Обновление UniHome", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    state.updateStatusMessage,
+                                    color = if (hasNew) AccentEmerald else TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = SurfaceElevated
+                            ) {
+                                Text(
+                                    "v${BuildConfig.VERSION_NAME}",
+                                    color = AccentCyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Автообновление", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Автоматически проверять новые версии в приватном GitHub при запуске",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.autoUpdateEnabled,
+                                onCheckedChange = { viewModel.toggleAutoUpdate(it) }
+                            )
+                        }
+
+                        if (state.isDownloadingUpdate) {
+                            LinearProgressIndicator(
+                                progress = { (state.updateDownloadProgress / 100f).coerceIn(0f, 1f) },
+                                color = AccentEmerald,
+                                trackColor = SurfaceElevated,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+
+                        if (hasNew) {
+                            val release = rel!!
+                            if (release.releaseNotes.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = SurfaceElevated,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        release.releaseNotes.take(280),
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { viewModel.downloadAndInstallUpdate(context) },
+                                enabled = !state.isDownloadingUpdate,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AccentEmerald,
+                                    contentColor = Color(0xFF041C13)
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (state.isDownloadingUpdate) "Загрузка ${state.updateDownloadProgress}%..." else "Скачать и установить ${release.tagName}",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { viewModel.checkForUpdates(silent = false) },
+                                enabled = !state.isCheckingUpdate && !state.isDownloadingUpdate,
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.5f))
+                            ) {
+                                if (state.isCheckingUpdate) {
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = AccentCyan)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Проверяю...", color = TextPrimary, fontSize = 12.sp)
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Проверить обновления", color = TextPrimary, fontSize = 12.sp)
+                                }
+                            }
+                            TextButton(onClick = { showUpdateAdvanced = !showUpdateAdvanced }) {
+                                Text(if (showUpdateAdvanced) "Скрыть" else "GitHub", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+
+                        if (showUpdateAdvanced) {
+                            OutlinedTextField(
+                                value = updateRepo,
+                                onValueChange = { updateRepo = it },
+                                label = { Text("Репозиторий (owner/repo)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = updateToken,
+                                onValueChange = { updateToken = it },
+                                label = { Text("GitHub токен (для приватного репо)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = { viewModel.saveUpdateRepoSettings(updateRepo, updateToken) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Сохранить и проверить")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ENCRYPTED FAMILY ACCESS PROFILE (SHARE ALL 6 AUTHORIZATIONS IN 1 TAP)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, AccentViolet.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Group, contentDescription = null, tint = AccentViolet, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Семейный профиль (все авторизации)", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Переносит все 6 экосистем, комнаты, камеры и автообновление на телефон члена семьи за 1 шаг под вашим семейным PIN (AES-256).",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = familyPin,
+                            onValueChange = { familyPin = it },
+                            label = { Text("Семейный PIN-код (от 4 символов)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    viewModel.exportFamilyProfileFile(context, familyPin).fold(
+                                        onSuccess = { file ->
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file
+                                            )
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/octet-stream"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "Семейный профиль UniHome")
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "Семейный профиль UniHome — откройте в UniHome → Связи → Загрузить файл и введите семейный PIN."
+                                                )
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Отправить семье"))
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(context, err.message ?: "Ошибка экспорта", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Отправить семье", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.exportFamilyProfileBlob(familyPin).fold(
+                                        onSuccess = { blob ->
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("UniHome Family Profile", blob))
+                                            Toast.makeText(context, "Зашифрованный профиль скопирован — отправьте в семейный чат!", Toast.LENGTH_LONG).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(context, err.message ?: "Ошибка экспорта", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                },
+                                border = BorderStroke(1.dp, AccentViolet.copy(alpha = 0.55f))
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = AccentViolet, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Код", color = TextPrimary, fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (familyPin.trim().length < 4) {
+                                        Toast.makeText(context, "Сначала введите семейный PIN-код (от 4 символов)", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        importFileLauncher.launch(arrayOf("*/*"))
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, AccentEmerald.copy(alpha = 0.55f))
+                            ) {
+                                Icon(Icons.Rounded.FileOpen, contentDescription = null, tint = AccentEmerald, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Загрузить файл", color = TextPrimary, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                    if (clip.isBlank()) {
+                                        Toast.makeText(context, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        viewModel.importFamilyProfile(clip, familyPin)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.55f))
+                            ) {
+                                Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Из буфера", color = TextPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Reset Drag & Drop Placements Button
+            item {
+                OutlinedButton(
+                    onClick = { viewModel.resetAllPlacements() },
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Сбросить раскладку карточек по домам и комнатам", color = TextSecondary, fontSize = 12.sp)
+                }
+            }
+
+            // 1. YANDEX IOT
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.YANDEX,
+                    status = state.statuses[Ecosystem.YANDEX],
+                    subtitle = "Автоматически загрузит все ваши дома, комнаты, устройства, колонки Алисы и сценарии."
+                ) {
+                    Button(
+                        onClick = { showYandexWebLogin = true },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentViolet, contentColor = Color.White)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Войти через Яндекс ID (авто-токен)", fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedTextField(
+                        value = yandexToken,
+                        onValueChange = { yandexToken = it },
+                        label = { Text("Или вставьте OAuth-токен (y0_...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.saveYandexToken(yandexToken) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Сохранить и синхронизировать")
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.YANDEX) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть приложение", tint = AccentViolet)
+                        }
+                    }
+                }
+            }
+
+            // 2. TUYA SMART (Official Home Assistant QR / User Code Login — no iot.tuya.com needed!)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.TUYA,
+                    status = state.statuses[Ecosystem.TUYA],
+                    subtitle = "Розетки, автоматы с кВт/В/А, датчики климата, выключатели. Вход по QR без iot.tuya.com: Tuya Smart → Профиль → ⚙ → Учётная запись и безопасность → Код пользователя."
+                ) {
+                    OutlinedTextField(
+                        value = tuyaUserCode,
+                        onValueChange = { tuyaUserCode = it },
+                        label = { Text("Код пользователя (User Code) из Tuya Smart") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.startTuyaQrLogin(tuyaUserCode) },
+                            enabled = !state.isRequestingTuyaQr,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(Ecosystem.TUYA.accentHex),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            if (state.isRequestingTuyaQr) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Создаю QR...")
+                            } else {
+                                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Войти по QR-коду (без ключей)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (prefs.getTuyaSharingSession() != null) {
+                            TextButton(onClick = { viewModel.logoutTuyaSharing() }) {
+                                Text("Выйти", color = AccentCoral, fontSize = 12.sp)
+                            }
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.TUYA) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Tuya", tint = AccentCoral)
+                        }
+                    }
+
+                    TextButton(onClick = { showTuyaAdvanced = !showTuyaAdvanced }) {
+                        Text(if (showTuyaAdvanced) "Скрыть ключи iot.tuya.com" else "Альтернатива: ключи iot.tuya.com")
+                    }
+                    if (showTuyaAdvanced) {
+                        OutlinedTextField(
+                            value = tuyaAccessId,
+                            onValueChange = { tuyaAccessId = it },
+                            label = { Text("Access ID (Client ID)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = tuyaSecret,
+                            onValueChange = { tuyaSecret = it },
+                            label = { Text("Access Secret") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = tuyaUid,
+                                onValueChange = { tuyaUid = it },
+                                label = { Text("Tuya App UID") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            OutlinedTextField(
+                                value = tuyaRegion,
+                                onValueChange = { tuyaRegion = it },
+                                label = { Text("Регион (eu)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.7f)
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.saveTuyaCreds(tuyaAccessId, tuyaSecret, tuyaUid, tuyaRegion) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Подключить через iot.tuya.com")
+                        }
+                    }
+                }
+            }
+
+            // 3. XIAOMI MI HOME (vevs-style Multi-Region Global + China + 2FA WebView)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.MI_HOME,
+                    status = state.statuses[Ecosystem.MI_HOME],
+                    subtitle = "Одновременно загружает устройства из регионов RU, CN и DE под одним Xiaomi ID — камеры (P2P + PTZ), замки BLE, пылесосы, шлюзы, розетки и датчики."
+                ) {
+                    // Multi-region chips (RU + CN + DE selected by default)
+                    Text("Активные серверы (как в моде vevs):", color = TextSecondary, fontSize = 11.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(XiaomiCloudConnector.ALL_REGIONS) { reg ->
+                            val active = reg in state.xiaomiRegions
+                            FilterChip(
+                                selected = active,
+                                onClick = { viewModel.toggleXiaomiRegion(reg) },
+                                label = { Text(XiaomiCloudConnector.regionLabel(reg), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Primary 1-tap Xiaomi WebView Login (handles 2FA, SMS, QR, Captcha seamlessly!)
+                    Button(
+                        onClick = { viewModel.openXiaomiWebLogin() },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(Ecosystem.MI_HOME.accentHex),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Войти через Xiaomi ID (Global + Китай)", fontWeight = FontWeight.Bold)
+                    }
+
+                    TextButton(onClick = { showMiAdvanced = !showMiAdvanced }) {
+                        Text(if (showMiAdvanced) "Скрыть вход по паролю / токену" else "Альтернатива: логин/пароль или ServiceToken")
+                    }
+                    if (showMiAdvanced) {
+                        OutlinedTextField(
+                            value = miUser,
+                            onValueChange = { miUser = it },
+                            label = { Text("Xiaomi Email / ID / Телефон") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = miPass,
+                            onValueChange = { miPass = it },
+                            label = { Text("Пароль Xiaomi") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = miUserId,
+                            onValueChange = { miUserId = it },
+                            label = { Text("Xiaomi userId (если по токену)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = miToken,
+                            onValueChange = { miToken = it },
+                            label = { Text("serviceToken (опционально)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = miSsec,
+                            onValueChange = { miSsec = it },
+                            label = { Text("ssecurity (опционально)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { viewModel.saveXiaomiCreds(miUser, miPass, miServer, miUserId, miToken, miSsec) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Войти по логину / токену")
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { viewModel.scanXiaomiBle() },
+                            enabled = !state.isScanningBle,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Поиск BLE (фумигатор)", fontSize = 12.sp)
+                        }
+                        if (state.statuses[Ecosystem.MI_HOME]?.isConfigured == true) {
+                            TextButton(onClick = { viewModel.logoutXiaomi() }) {
+                                Text("Выйти", color = AccentCoral, fontSize = 12.sp)
+                            }
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.MI_HOME) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Mi Home", tint = Color(Ecosystem.MI_HOME.accentHex))
+                        }
+                    }
+
+                    if (state.discoveredBle.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Найденные Xiaomi BLE рядом:", color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            state.discoveredBle.forEach { ble ->
+                                Text("• ${ble.name} (${ble.address}) RSSI ${ble.rssi} dBm", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. MIDEA SMARTHOME
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.MIDEA,
+                    status = state.statuses[Ecosystem.MIDEA],
+                    subtitle = "Электрический водонагреватель (Кухня). Также может управляться через связку с Яндексом."
+                ) {
+                    OutlinedTextField(
+                        value = mideaEmail,
+                        onValueChange = { mideaEmail = it },
+                        label = { Text("Email Midea SmartHome") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = mideaPass,
+                        onValueChange = { mideaPass = it },
+                        label = { Text("Пароль") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.saveMideaCreds(mideaEmail, mideaPass) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Подключить Midea")
+                        }
+                        if (state.statuses[Ecosystem.MIDEA]?.isConfigured == true) {
+                            TextButton(onClick = {
+                                mideaEmail = ""
+                                mideaPass = ""
+                                viewModel.logoutMidea()
+                            }) {
+                                Text("Выйти", color = AccentCoral, fontSize = 12.sp)
+                            }
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.MIDEA) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Midea", tint = Color(Ecosystem.MIDEA.accentHex))
+                        }
+                    }
+                }
+            }
+
+            // 5. SAURES (УМНЫЕ СЧЁТЧИКИ ЭЛЕКТРОЭНЕРГИИ / ВОДЫ)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.SAURES,
+                    status = state.statuses[Ecosystem.SAURES],
+                    subtitle = "Прямой опрос счётчика «Электричество» (Энергомера) и других счётчиков SAURES — актуальные кВт·ч, тарифы Т1/Т2/Т3 и заряд батареи."
+                ) {
+                    OutlinedTextField(
+                        value = sauresEmail,
+                        onValueChange = { sauresEmail = it },
+                        label = { Text("Email от личного кабинета SAURES") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = sauresPass,
+                        onValueChange = { sauresPass = it },
+                        label = { Text("Пароль SAURES") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.saveSauresCreds(sauresEmail, sauresPass) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(Ecosystem.SAURES.accentHex),
+                                contentColor = Color(0xFF04131E)
+                            )
+                        ) {
+                            Text("Подключить SAURES", fontWeight = FontWeight.Bold)
+                        }
+                        if (state.statuses[Ecosystem.SAURES]?.isConfigured == true) {
+                            TextButton(onClick = {
+                                sauresEmail = ""
+                                sauresPass = ""
+                                viewModel.logoutSaures()
+                            }) {
+                                Text("Выйти", color = AccentCoral, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. TDSEE / ONVIF CAMERAS
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.TDSEE,
+                    status = state.statuses[Ecosystem.TDSEE],
+                    subtitle = "Любые IP-камеры с RTSP и ONVIF PTZ (Tenda / TDSEE, Tapo, Hikvision, Dahua и др.) — автопоиск в домашней сети или ручной ввод URL."
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onOpenCamerasTab,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                        ) {
+                            Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Настроить RTSP / ONVIF")
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.TDSEE) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть TDSEE", tint = AccentCyan)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showYandexWebLogin) {
+        YandexOAuthOverlay(
+            onDismiss = { showYandexWebLogin = false },
+            onTokenCaptured = { token ->
+                yandexToken = token
+                showYandexWebLogin = false
+                viewModel.saveYandexToken(token)
+            }
+        )
+    }
+
+    state.pendingXiaomiVerificationUrl?.let { miUrl ->
+        XiaomiWebLoginOverlay(
+            startUrl = miUrl,
+            onDismiss = { viewModel.dismissXiaomiVerification() },
+            onPassTokenCaptured = { uid, passToken ->
+                viewModel.completeXiaomiWebLogin(uid, passToken)
+            }
+        )
+    }
+
+    state.pendingTuyaQr?.let { challenge ->
+        TuyaQrLoginDialog(
+            challenge = challenge,
+            onSaveAndOpenTuya = { bmp ->
+                val saved = saveQrBitmapToGallery(context, bmp)
+                Toast.makeText(
+                    context,
+                    if (saved) "QR сохранён в Галерею! В Tuya Smart нажмите «+» → Сканировать → Альбом"
+                    else "Откройте Tuya Smart и отсканируйте QR-код",
+                    Toast.LENGTH_LONG
+                ).show()
+                NativeAppLauncher.openEcosystemApp(context, Ecosystem.TUYA)
+            },
+            onCheckNow = { viewModel.checkTuyaQrNow() },
+            onDismiss = { viewModel.dismissTuyaQr() }
+        )
+    }
+    }
+}
+
+@Composable
+private fun TuyaQrLoginDialog(
+    challenge: TuyaQrChallenge,
+    onSaveAndOpenTuya: (Bitmap) -> Unit,
+    onCheckNow: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val qrBitmap = remember(challenge.qrContent) {
+        generateQrBitmap(challenge.qrContent, 560)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Text("Вход в Tuya Smart по QR", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        },
+        text = {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    modifier = Modifier.size(220.dp)
+                ) {
+                    Image(
+                        bitmap = qrBitmap.asImageBitmap(),
+                        contentDescription = "QR-код входа Tuya Smart",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(10.dp)
+                    )
+                }
+                Text(
+                    "На одном телефоне: нажмите кнопку ниже — QR сохранится в Галерею и откроется Tuya Smart. Там нажмите «+» → «Сканировать» → значок «Альбом» в правом верхнем углу → выберите этот QR и подтвердите вход.",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+                Button(
+                    onClick = { onSaveAndOpenTuya(qrBitmap) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(Ecosystem.TUYA.accentHex),
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Сохранить QR и открыть Tuya Smart", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentCyan)
+                    Text("Автоматически жду подтверждения...", color = AccentCyan, fontSize = 11.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCheckNow) {
+                Text("Проверить вход", color = AccentEmerald, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена", color = TextSecondary)
+            }
+        }
+    )
+}
+
+private fun generateQrBitmap(content: String, sizePx: Int): Bitmap {
+    val hints = mapOf(
+        EncodeHintType.MARGIN to 2,
+        EncodeHintType.CHARACTER_SET to "UTF-8"
+    )
+    val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+    val pixels = IntArray(sizePx * sizePx)
+    for (y in 0 until sizePx) {
+        val offset = y * sizePx
+        for (x in 0 until sizePx) {
+            pixels[offset + x] = if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        }
+    }
+    return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
+        setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+    }
+}
+
+private fun saveQrBitmapToGallery(context: Context, bitmap: Bitmap): Boolean = runCatching {
+    val filename = "UniHome_Tuya_QR_${System.currentTimeMillis()}.png"
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/UniHome")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    }
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+    resolver.openOutputStream(uri)?.use { out ->
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    } ?: return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    true
+}.getOrDefault(false)
+
+@Composable
+private fun EcosystemCard(
+    ecosystem: Ecosystem,
+    status: ConnectorStatus?,
+    subtitle: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val accent = Color(ecosystem.accentHex)
+    val connected = status?.isConnected == true
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = SurfaceCard,
+        border = BorderStroke(1.dp, if (connected) accent.copy(alpha = 0.6f) else BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(if (connected) AccentEmerald else accent.copy(alpha = 0.45f))
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(ecosystem.displayName, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        status?.message ?: "Не подключено",
+                        color = if (connected) AccentEmerald else TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Text(subtitle, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+            content()
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun YandexOAuthOverlay(
+    onDismiss: () -> Unit,
+    onTokenCaptured: (String) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .imePadding(),
+        color = SurfaceCard
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceCard)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Вход в Яндекс Умный Дом", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = TextPrimary)
+                }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        webChromeClient = WebChromeClient()
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        var captured = false
+                        webViewClient = object : WebViewClient() {
+                            private fun inspectUrl(url: String?): Boolean {
+                                if (captured || url == null) return false
+                                val match = Regex("access_token=([^&\\s]+)").find(url)
+                                if (match != null) {
+                                    captured = true
+                                    onTokenCaptured(match.groupValues[1])
+                                    return true
+                                }
+                                return false
+                            }
+
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                return inspectUrl(request?.url?.toString())
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                inspectUrl(url)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (!inspectUrl(url) && !captured) {
+                                    view?.evaluateJavascript("window.location.href") { href ->
+                                        inspectUrl(href?.trim('"'))
+                                    }
+                                }
+                            }
+                        }
+                        loadUrl(YandexIoTConnector.OAUTH_GUIDE_URL)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun XiaomiWebLoginOverlay(
+    startUrl: String,
+    onDismiss: () -> Unit,
+    onPassTokenCaptured: (userId: String, passToken: String) -> Unit
+) {
+    var currentUrl by remember { mutableStateOf(startUrl) }
+    var pageProgress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    fun extractCookiesNow(url: String?, onFound: (String, String) -> Unit): Boolean {
+        val cm = CookieManager.getInstance()
+        val cookieSources = listOfNotNull(
+            url,
+            "https://account.xiaomi.com",
+            "https://account.xiaomi.com/fe/service/login/password",
+            "https://account.xiaomi.com/pass",
+            "https://sts.api.io.mi.com"
+        ).mapNotNull { cm.getCookie(it) }.joinToString("; ")
+
+        val uid = Regex("""(?:^|;\s*)userId=([^;\s]+)""").find(cookieSources)?.groupValues?.get(1)
+        val passToken = Regex("""(?:^|;\s*)passToken=([^;\s]+)""").find(cookieSources)?.groupValues?.get(1)
+        if (!uid.isNullOrBlank() && !passToken.isNullOrBlank() && uid != "0") {
+            cm.flush()
+            onFound(uid, passToken)
+            return true
+        }
+        return false
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .imePadding(),
+        color = SurfaceCard
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(SurfaceCard)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Вход в Xiaomi ID (Global + Китай)", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        currentUrl.removePrefix("https://").take(42),
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (!extractCookiesNow(currentUrl, onPassTokenCaptured)) {
+                            webViewRef?.reload()
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text("Готово", color = AccentEmerald, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Закрыть", tint = TextPrimary)
+                }
+            }
+            if (pageProgress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { pageProgress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = AccentCyan
+                )
+            }
+            AndroidView(
+                factory = { ctx ->
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setBackgroundColor(android.graphics.Color.WHITE)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                        var captured = false
+                        fun checkNow(u: String?) {
+                            if (captured) return
+                            if (extractCookiesNow(u) { uid, pt ->
+                                    captured = true
+                                    onPassTokenCaptured(uid, pt)
+                                }
+                            ) {
+                                Log.i("UniHomeWeb", "Captured Xiaomi passToken for userId")
+                            }
+                        }
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                pageProgress = newProgress
+                            }
+
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                Log.d("UniHomeWeb", "JS [${consoleMessage?.messageLevel()}]: ${consoleMessage?.message()}")
+                                return super.onConsoleMessage(consoleMessage)
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val u = request?.url?.toString()
+                                if (u != null) currentUrl = u
+                                checkNow(u)
+                                return false
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                if (url != null) currentUrl = url
+                                checkNow(url)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (url != null) currentUrl = url
+                                Log.d("UniHomeWeb", "Loaded: $url")
+                                checkNow(url)
+                            }
+
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                Log.e("UniHomeWeb", "WebView err on ${request?.url}: ${error?.description}")
+                            }
+                        }
+                        webViewRef = this
+                        loadUrl(startUrl)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            )
+        }
+    }
+}

@@ -1,0 +1,409 @@
+package com.antigravity.unihome.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.antigravity.unihome.connectors.TuyaSharingSession
+import com.antigravity.unihome.model.CameraConfig
+import com.antigravity.unihome.model.DevicePlacementOverride
+import com.antigravity.unihome.model.Ecosystem
+import com.antigravity.unihome.model.HomeLocation
+import com.antigravity.unihome.model.ScenarioActionSpec
+import com.antigravity.unihome.model.SmartScenario
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+class SecurePrefs(context: Context) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    private val prefs: SharedPreferences = try {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        EncryptedSharedPreferences.create(
+            context,
+            "unihome_secure_prefs",
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    } catch (_: Throwable) {
+        context.getSharedPreferences("unihome_fallback_prefs", Context.MODE_PRIVATE)
+    }
+
+    // --- Yandex ---
+    var yandexToken: String
+        get() = prefs.getString("yandex_token", "").orEmpty()
+        set(v) = prefs.edit().putString("yandex_token", v.trim()).apply()
+
+    // --- Tuya Cloud OpenAPI ---
+    var tuyaAccessId: String
+        get() = prefs.getString("tuya_access_id", "").orEmpty()
+        set(v) = prefs.edit().putString("tuya_access_id", v.trim()).apply()
+
+    var tuyaAccessSecret: String
+        get() = prefs.getString("tuya_access_secret", "").orEmpty()
+        set(v) = prefs.edit().putString("tuya_access_secret", v.trim()).apply()
+
+    var tuyaUid: String
+        get() = prefs.getString("tuya_uid", "").orEmpty()
+        set(v) = prefs.edit().putString("tuya_uid", v.trim()).apply()
+
+    var tuyaRegion: String
+        get() = prefs.getString("tuya_region", "eu").orEmpty()
+        set(v) = prefs.edit().putString("tuya_region", v.trim()).apply()
+
+    // --- Tuya Smart QR / Device Sharing Session (no iot.tuya.com needed!) ---
+    var tuyaUserCode: String
+        get() = prefs.getString("tuya_user_code", "").orEmpty()
+        set(v) = prefs.edit().putString("tuya_user_code", v.trim()).apply()
+
+    fun getTuyaSharingSession(): TuyaSharingSession? {
+        val raw = prefs.getString("tuya_sharing_session_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val parsed = json.decodeFromString<TuyaSharingSession>(raw)
+                if (parsed.isValid) return parsed
+            }
+        }
+        return null
+    }
+
+    fun saveTuyaSharingSession(session: TuyaSharingSession?) {
+        if (session == null) {
+            prefs.edit().remove("tuya_sharing_session_json").apply()
+        } else {
+            prefs.edit().putString("tuya_sharing_session_json", json.encodeToString(session)).apply()
+        }
+    }
+
+    // --- Xiaomi Mi Cloud ---
+    var xiaomiUsername: String
+        get() = prefs.getString("xiaomi_user", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_user", v.trim()).apply()
+
+    var xiaomiPassword: String
+        get() = prefs.getString("xiaomi_pass", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_pass", v).apply()
+
+    var xiaomiServer: String
+        get() = prefs.getString("xiaomi_server", "ru").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_server", v.trim().lowercase()).apply()
+
+    var xiaomiUserId: String
+        get() = prefs.getString("xiaomi_user_id", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_user_id", v.trim()).apply()
+
+    var xiaomiServiceToken: String
+        get() = prefs.getString("xiaomi_service_token", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_service_token", v.trim()).apply()
+
+    var xiaomiSsecurity: String
+        get() = prefs.getString("xiaomi_ssecurity", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_ssecurity", v.trim()).apply()
+
+    var xiaomiPassToken: String
+        get() = prefs.getString("xiaomi_pass_token", "").orEmpty()
+        set(v) = prefs.edit().putString("xiaomi_pass_token", v.trim()).apply()
+
+    var xiaomiDeviceId: String
+        get() {
+            val existing = prefs.getString("xiaomi_device_id", null)
+            if (!existing.isNullOrBlank()) return existing
+            val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+            val generated = (1..16).map { chars.random() }.joinToString("")
+            prefs.edit().putString("xiaomi_device_id", generated).apply()
+            return generated
+        }
+        set(v) = prefs.edit().putString("xiaomi_device_id", v.trim()).apply()
+
+    // vevs-style simultaneous multi-region servers (default: RU + CN + DE)
+    fun getXiaomiRegions(): List<String> {
+        val raw = prefs.getString("xiaomi_regions_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val parsed = json.decodeFromString<List<String>>(raw)
+                if (parsed.isNotEmpty()) return parsed
+            }
+        }
+        return listOf("ru", "cn", "de")
+    }
+
+    fun saveXiaomiRegions(regions: List<String>) {
+        val clean = regions.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
+            .ifEmpty { listOf("ru", "cn", "de") }
+        prefs.edit().putString("xiaomi_regions_json", json.encodeToString(clean)).apply()
+    }
+
+    // --- Midea SmartHome ---
+    var mideaEmail: String
+        get() = prefs.getString("midea_email", "").orEmpty()
+        set(v) = prefs.edit().putString("midea_email", v.trim()).apply()
+
+    var mideaPassword: String
+        get() = prefs.getString("midea_pass", "").orEmpty()
+        set(v) = prefs.edit().putString("midea_pass", v).apply()
+
+    var mideaRegion: String
+        get() = prefs.getString("midea_region", "eu").orEmpty()
+        set(v) = prefs.edit().putString("midea_region", v.trim().lowercase()).apply()
+
+    var mideaAccessToken: String
+        get() = prefs.getString("midea_access_token", "").orEmpty()
+        set(v) = prefs.edit().putString("midea_access_token", v.trim()).apply()
+
+    var mideaUid: String
+        get() = prefs.getString("midea_uid", "").orEmpty()
+        set(v) = prefs.edit().putString("midea_uid", v.trim()).apply()
+
+    var mideaProxyUrl: String
+        get() = prefs.getString("midea_proxy_url", "").orEmpty()
+        set(v) = prefs.edit().putString("midea_proxy_url", v.trim()).apply()
+
+    fun clearMideaSession() {
+        prefs.edit()
+            .remove("midea_access_token")
+            .remove("midea_uid")
+            .remove("midea_proxy_url")
+            .apply()
+    }
+
+    // --- SAURES (Smart Meters: Electricity / Water) ---
+    var sauresEmail: String
+        get() = prefs.getString("saures_email", "").orEmpty()
+        set(v) = prefs.edit().putString("saures_email", v.trim()).apply()
+
+    var sauresPassword: String
+        get() = prefs.getString("saures_pass", "").orEmpty()
+        set(v) = prefs.edit().putString("saures_pass", v).apply()
+
+    var sauresSid: String
+        get() = prefs.getString("saures_sid", "").orEmpty()
+        set(v) = prefs.edit().putString("saures_sid", v.trim()).apply()
+
+    fun clearSauresSession() {
+        prefs.edit().remove("saures_sid").apply()
+    }
+
+    // --- Settings ---
+    var deduplicationEnabled: Boolean
+        get() = prefs.getBoolean("dedup_enabled", true)
+        set(v) = prefs.edit().putBoolean("dedup_enabled", v).apply()
+
+    // --- Private GitHub Self-Updater & Auto-Update ---
+    var autoUpdateEnabled: Boolean
+        get() = prefs.getBoolean("auto_update_enabled", true)
+        set(v) = prefs.edit().putBoolean("auto_update_enabled", v).apply()
+
+    var githubUpdateRepo: String
+        get() = prefs.getString("github_update_repo", "").orEmpty()
+            .ifBlank { com.antigravity.unihome.BuildConfig.DEFAULT_UPDATE_REPO }
+        set(v) = prefs.edit().putString("github_update_repo", v.trim()).apply()
+
+    var githubUpdateToken: String
+        get() = prefs.getString("github_update_token", "").orEmpty()
+            .ifBlank { com.antigravity.unihome.BuildConfig.DEFAULT_UPDATE_TOKEN }
+        set(v) = prefs.edit().putString("github_update_token", v.trim()).apply()
+
+    // --- Cached BLE Door Lock Status (persisted between launches) ---
+    fun getCachedLockBattery(uid: String): Int? {
+        val v = prefs.getInt("lock_batt_$uid", -1)
+        return if (v in 0..100) v else null
+    }
+
+    fun getCachedLockStatus(uid: String): String? =
+        prefs.getString("lock_status_$uid", null)?.takeIf { it.isNotBlank() }
+
+    fun saveCachedLockTelemetry(uid: String, battery: Int?, statusText: String?) {
+        val ed = prefs.edit()
+        if (battery != null && battery in 0..100) ed.putInt("lock_batt_$uid", battery)
+        if (!statusText.isNullOrBlank()) ed.putString("lock_status_$uid", statusText)
+        ed.putLong("lock_ts_$uid", System.currentTimeMillis())
+        ed.apply()
+    }
+
+    // --- Custom Drag & Drop Placements ---
+    fun getPlacementOverrides(): Map<String, DevicePlacementOverride> {
+        val raw = prefs.getString("placement_overrides_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<Map<String, DevicePlacementOverride>>(raw) }
+        }
+        return emptyMap()
+    }
+
+    fun savePlacementOverrides(map: Map<String, DevicePlacementOverride>) {
+        prefs.edit().putString("placement_overrides_json", json.encodeToString(map)).apply()
+    }
+
+    fun clearPlacementOverrides() {
+        prefs.edit().remove("placement_overrides_json").apply()
+    }
+
+    // --- Onboarding Wizard ---
+    var onboardingCompleted: Boolean
+        get() = prefs.getBoolean("onboarding_completed", false)
+        set(v) = prefs.edit().putBoolean("onboarding_completed", v).apply()
+
+    // --- Favorites (Google Home style pinned devices) ---
+    fun getFavorites(): Set<String> {
+        val raw = prefs.getString("favorites_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<Set<String>>(raw) }
+        }
+        return emptySet()
+    }
+
+    fun saveFavorites(favs: Set<String>) {
+        prefs.edit().putString("favorites_json", json.encodeToString(favs)).apply()
+    }
+
+    // --- Custom Rooms per Home ---
+    fun getCustomRooms(): Map<String, List<String>> {
+        val raw = prefs.getString("custom_rooms_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<Map<String, List<String>>>(raw) }
+        }
+        return emptyMap()
+    }
+
+    fun saveCustomRooms(rooms: Map<String, List<String>>) {
+        prefs.edit().putString("custom_rooms_json", json.encodeToString(rooms)).apply()
+    }
+
+    // --- Cameras ---
+    fun getCameras(): List<CameraConfig> {
+        val raw = prefs.getString("cameras_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<CameraConfig>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun saveCameras(cameras: List<CameraConfig>) {
+        prefs.edit().putString("cameras_json", json.encodeToString(cameras)).apply()
+    }
+
+    fun defaultCameras(): List<CameraConfig> = emptyList()
+
+    // --- Custom Multi-Ecosystem Scenarios ---
+    fun getCustomScenarios(): List<SmartScenario> {
+        val raw = prefs.getString("custom_scenarios_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<SmartScenario>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun saveCustomScenarios(scenarios: List<SmartScenario>) {
+        prefs.edit().putString("custom_scenarios_json", json.encodeToString(scenarios)).apply()
+    }
+
+    // --- Hidden / Retired Devices (removed from UniHome UI & merger) ---
+    fun getHiddenDeviceIds(): Set<String> {
+        val raw = prefs.getString("hidden_device_ids_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<Set<String>>(raw) }
+        }
+        return emptySet()
+    }
+
+    fun saveHiddenDeviceIds(ids: Set<String>) {
+        prefs.edit().putString("hidden_device_ids_json", json.encodeToString(ids)).apply()
+    }
+
+    // --- Persisted Speaker Sleep Timers (survive minimize, navigation & restarts) ---
+    fun getSpeakerSleepTimerRecords(nowMs: Long = System.currentTimeMillis()): Map<String, SpeakerSleepTimerRecord> {
+        val raw = prefs.getString("speaker_sleep_timers_v2_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val decoded = json.decodeFromString<Map<String, SpeakerSleepTimerRecord>>(raw)
+                return SpeakerSleepTimerLogic.pruneExpired(decoded, nowMs)
+            }
+        }
+        return emptyMap()
+    }
+
+    fun saveSpeakerSleepTimerRecords(records: Map<String, SpeakerSleepTimerRecord>) {
+        if (records.isEmpty()) {
+            prefs.edit().remove("speaker_sleep_timers_v2_json").apply()
+        } else {
+            prefs.edit().putString("speaker_sleep_timers_v2_json", json.encodeToString(records)).apply()
+        }
+    }
+
+    // --- Local Rolling Temperature History (48h per sensor, supplements cloud graphs) ---
+    fun getTemperatureHistory(sensorKey: String): List<TemperaturePoint> {
+        val raw = prefs.getString("temp_hist_$sensorKey", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<TemperaturePoint>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun saveTemperatureHistory(sensorKey: String, points: List<TemperaturePoint>) {
+        prefs.edit().putString("temp_hist_$sensorKey", json.encodeToString(points)).apply()
+    }
+
+    // --- Local Rolling Power History (48h per metered socket/heater/breaker) ---
+    fun getPowerHistory(deviceKey: String): List<PowerPoint> {
+        val raw = prefs.getString("power_hist_$deviceKey", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<PowerPoint>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun savePowerHistory(deviceKey: String, points: List<PowerPoint>) {
+        prefs.edit().putString("power_hist_$deviceKey", json.encodeToString(points)).apply()
+    }
+
+    // --- Ugoos X5M / Android TV Local ADB Connection & BT Remote (UR02) Battery Cache ---
+    var ugoosIp: String
+        get() = prefs.getString("ugoos_lan_ip", "").orEmpty()
+        set(v) = prefs.edit().putString("ugoos_lan_ip", v.trim()).apply()
+
+    var ugoosPort: Int
+        get() = prefs.getInt("ugoos_lan_port", 5555)
+        set(v) = prefs.edit().putInt("ugoos_lan_port", v.coerceIn(1, 65535)).apply()
+
+    fun getCachedUgoosRemoteBattery(): Int? {
+        val v = prefs.getInt("ugoos_remote_battery", -1)
+        return if (v in 0..100) v else null
+    }
+
+    fun getCachedUgoosRemoteName(): String =
+        prefs.getString("ugoos_remote_name", "UR02 (Bluetooth)").orEmpty().ifBlank { "UR02 (Bluetooth)" }
+
+    fun getCachedUgoosRemoteUpdatedSec(): Long? {
+        val ts = prefs.getLong("ugoos_remote_updated_sec", 0L)
+        return if (ts > 1_500_000_000L) ts else null
+    }
+
+    fun saveCachedUgoosRemoteBattery(battery: Int?, remoteName: String?, updatedSec: Long) {
+        prefs.edit().apply {
+            if (battery != null && battery in 0..100) {
+                putInt("ugoos_remote_battery", battery)
+                putLong("ugoos_remote_updated_sec", updatedSec)
+            }
+            if (!remoteName.isNullOrBlank()) {
+                putString("ugoos_remote_name", remoteName.trim())
+            }
+        }.apply()
+    }
+
+    fun getOrCreateUgoosAdbKeyPair(): java.security.KeyPair {
+        val privB64 = prefs.getString("ugoos_adb_priv_b64", "").orEmpty()
+        val pubB64 = prefs.getString("ugoos_adb_pub_b64", "").orEmpty()
+        if (privB64.isNotBlank() && pubB64.isNotBlank()) {
+            com.antigravity.unihome.connectors.AdbCryptoHelper.decodeKeyPair(privB64, pubB64)?.let { return it }
+        }
+        val fresh = com.antigravity.unihome.connectors.AdbCryptoHelper.generateKeyPair()
+        val (newPriv, newPub) = com.antigravity.unihome.connectors.AdbCryptoHelper.encodeKeyPair(fresh)
+        prefs.edit()
+            .putString("ugoos_adb_priv_b64", newPriv)
+            .putString("ugoos_adb_pub_b64", newPub)
+            .apply()
+        return fresh
+    }
+}
