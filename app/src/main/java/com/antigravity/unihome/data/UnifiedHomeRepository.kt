@@ -1094,7 +1094,10 @@ class UnifiedHomeRepository(
         }
         val label = if (turnOn) "Питание: Вкл" else "Питание: Выкл"
 
-        // If Ugoos X5M is configured on LAN, send direct Wi-Fi SLEEP / WAKEUP first!
+        // If Ugoos X5M is configured on LAN, send direct Wi-Fi SLEEP / WAKEUP.
+        // For power-OFF, also propagate the command to Yandex/IR so the TV itself turns off too
+        // even if HDMI-CEC sleep from the box is disabled or ignored.
+        var ugoosLanSucceeded = false
         if (isUgoosSetTopBox(device) && prefs.ugoosIp.isNotBlank()) {
             val lanRes = if (turnOn) {
                 ugoos.wakeUp(prefs.ugoosIp, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
@@ -1102,17 +1105,31 @@ class UnifiedHomeRepository(
                 ugoos.putToSleep(prefs.ugoosIp, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
             }
             if (lanRes.isSuccess) {
-                return Result.success("${device.name}: $label (Wi-Fi)")
+                ugoosLanSucceeded = true
+                if (turnOn) {
+                    return Result.success("${device.name}: $label (Wi-Fi)")
+                }
             }
         }
 
         val binding = device.bindingFor(Ecosystem.YANDEX)
-            ?: return toggleDevice(device, turnOn)
+            ?: return if (ugoosLanSucceeded) {
+                Result.success("${device.name}: $label (Wi-Fi)")
+            } else {
+                toggleDevice(device, turnOn)
+            }
         if (prefs.yandexToken.isBlank()) {
-            return Result.failure(IllegalStateException("Подключите Дом с Алисой во вкладке «Связи»"))
+            return if (ugoosLanSucceeded) {
+                Result.success("${device.name}: $label (Wi-Fi)")
+            } else {
+                Result.failure(IllegalStateException("Подключите Дом с Алисой во вкладке «Связи»"))
+            }
         }
         val official = yandex.setOnOff(prefs.yandexToken, binding.externalId, turnOn)
-        if (official.isSuccess) return Result.success("${device.name}: $label")
+        if (official.isSuccess) {
+            val suffix = if (ugoosLanSucceeded) " (Wi-Fi + Алиса)" else ""
+            return Result.success("${device.name}: $label$suffix")
+        }
         if (!webCookies.isNullOrBlank()) {
             val quasar = yandex.sendQuasarDeviceAction(
                 deviceId = binding.externalId,
@@ -1122,7 +1139,13 @@ class UnifiedHomeRepository(
                 relative = false,
                 cookieHeader = webCookies
             )
-            if (quasar.isSuccess) return Result.success("${device.name}: $label")
+            if (quasar.isSuccess) {
+                val suffix = if (ugoosLanSucceeded) " (Wi-Fi + Алиса)" else ""
+                return Result.success("${device.name}: $label$suffix")
+            }
+        }
+        if (ugoosLanSucceeded) {
+            return Result.success("${device.name}: $label (Wi-Fi)")
         }
         return Result.failure(official.exceptionOrNull() ?: IllegalStateException("Не удалось переключить питание"))
     }

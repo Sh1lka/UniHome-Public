@@ -148,10 +148,35 @@ object UgoosRemoteBatteryParser {
 
         // 1. Parse model & Linux kernel power_supply HID battery lines:
         //    MODEL:Ugoos X5M Pro
-        //    PS:hid-aa:bb:cc:dd:ee:ff-battery:85:UR02
+        //    PS|hid-aa:bb:cc:dd:ee:ff-battery|85|UR02
+        //    UEVENT|hid-aa:bb:cc:dd:ee:ff-battery|POWER_SUPPLY_CAPACITY=66;POWER_SUPPLY_MODEL_NAME=UR02
         for (line in lines) {
             if (line.startsWith("MODEL:")) {
                 boxModel = line.removePrefix("MODEL:").trim()
+                continue
+            }
+            if (line.startsWith("UEVENT|")) {
+                val parts = line.drop(7).split("|", limit = 2)
+                val node = parts.getOrNull(0).orEmpty().trim()
+                val kvs = parts.getOrNull(1).orEmpty()
+                val cap = Regex("""POWER_SUPPLY_CAPACITY\s*=\s*(\d{1,3})""").find(kvs)?.groupValues?.get(1)?.toIntOrNull()
+                val model = Regex("""POWER_SUPPLY_MODEL_NAME\s*=\s*([^;\r\n]+)""").find(kvs)?.groupValues?.get(1)?.trim().orEmpty()
+                if (node.isNotBlank() && cap != null && cap in 1..100) {
+                    val nodeLower = node.lowercase()
+                    val isHidBattery = nodeLower.startsWith("hid") ||
+                        nodeLower.contains("ble") ||
+                        nodeLower.contains("bt") ||
+                        remoteKeywords.any { nodeLower.contains(it) || model.lowercase().contains(it) }
+                    if (isHidBattery) {
+                        val score = if (remoteKeywords.any { model.lowercase().contains(it) }) 100 else 85
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestBattery = cap
+                            bestRemoteName = model.ifBlank { "BT-пульт ($node)" }
+                            bestConnected = true
+                        }
+                    }
+                }
                 continue
             }
             if (line.startsWith("PS|") || line.startsWith("PS:")) {
@@ -174,7 +199,7 @@ object UgoosRemoteBatteryParser {
                     }
                 }
                 val cap = capStr.toIntOrNull()
-                if (node.isNotBlank() && cap != null && cap in 0..100) {
+                if (node.isNotBlank() && cap != null && cap in 1..100) {
                     val nodeLower = node.lowercase()
                     val isHidBattery = nodeLower.startsWith("hid") ||
                         nodeLower.contains("ble") ||
@@ -193,17 +218,25 @@ object UgoosRemoteBatteryParser {
             }
         }
 
-        // 2. Parse Android `dumpsys bluetooth_manager` device entries (tracks active device context)
+        // 2. Parse Android `dumpsys bluetooth_manager` & logcat entries (tracks active device context)
         var curName = ""
         var curConnected = false
         val nameRegex = Regex("""(?:name|mName|Alias|Remote device)\s*[:=]\s*["']?([^,\r\n"'\[\]]+)""", RegexOption.IGNORE_CASE)
-        val battRegex = Regex("""(?:mBatteryLevel|batteryLevel|battery_level|Battery\s*level|Battery)\s*[:=]\s*(-?\d{1,3})%?""", RegexOption.IGNORE_CASE)
+        val battRegex = Regex("""(?:mBatteryLevel|batteryLevel|battery_level|Battery\s*level|Battery\s*Level|getBatteryLevel\(\)|EXTRA_LEVEL|Battery)\s*(?:[:=]|\s+)\s*(-?\d{1,3})\s*%?""", RegexOption.IGNORE_CASE)
         val bondedLineRegex = Regex("""[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}.*?\b(UR0[12]|Ugoos[^\r\n,]*|Remote[^\r\n,]*)""", RegexOption.IGNORE_CASE)
+        val anyMacRegex = Regex("""\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b""")
+        var curMac = ""
 
         for (line in lines) {
-            if (line.startsWith("PS:") || line.startsWith("PS|") || line.startsWith("MODEL:")) continue
+            if (line.startsWith("PS:") || line.startsWith("PS|") || line.startsWith("UEVENT|") || line.startsWith("MODEL:")) continue
             val lower = line.lowercase()
 
+            anyMacRegex.find(line)?.let { m ->
+                val foundMac = m.groupValues[1].uppercase()
+                if (foundMac != curMac && !lower.contains("battery")) {
+                    curMac = foundMac
+                }
+            }
             bondedLineRegex.find(line)?.let { m ->
                 val found = m.groupValues[1].trim().trimEnd(')', ']', ',')
                 if (found.isNotBlank()) {
@@ -228,9 +261,9 @@ object UgoosRemoteBatteryParser {
 
             battRegex.find(line)?.let { m ->
                 val pct = m.groupValues[1].toIntOrNull()
-                if (pct != null && pct in 0..100) {
+                if (pct != null && pct in 1..100) {
                     val isExplicitRemote = remoteKeywords.any { curName.lowercase().contains(it) || lower.contains(it) }
-                    val score = (if (isExplicitRemote) 95 else 50) + (if (curConnected) 10 else 0)
+                    val score = (if (isExplicitRemote) 95 else 55) + (if (curConnected) 10 else 0)
                     if (score > bestScore) {
                         bestScore = score
                         bestBattery = pct
@@ -315,12 +348,15 @@ class UgoosLanConnector {
         val cmd = buildString {
             append("echo \"MODEL:\$(getprop ro.product.model)\"; ")
             append("for p in /sys/class/power_supply/*; do ")
-            append("[ -f \"\$p/capacity\" ] && echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; ")
+            append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
+            append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
-            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE 'name=|mName=|address=|mBatteryLevel|batteryLevel|battery_level|Battery|UR0|Ugoos|Remote|Bonded|Connected|state=' | head -n 140")
+            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE -B2 -A2 'mBatteryLevel|batteryLevel|battery_level|Battery[[:space:]]*level|Battery:' | head -n 80; ")
+            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE 'UR0[12]|Ugoos|Bonded devices:' | head -n 40; ")
+            append("logcat -d -t 1500 2>/dev/null | grep -iE 'mBatteryLevel|batteryLevel|battery_level|ACTION_BATTERY_LEVEL_CHANGED' | tail -n 15")
         }
         runShellCommand(host, port, keyPair, cmd).map { out ->
-            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(400)}")
+            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(500)}")
             UgoosRemoteBatteryParser.parseShellOutput(out)
         }
     }
@@ -338,7 +374,10 @@ class UgoosLanConnector {
         host: String,
         port: Int = 5555,
         keyPair: KeyPair
-    ): Result<Unit> = sendKeyEvent(host, port, keyPair, KEY_SLEEP)
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cmd = "input keyevent $KEY_SLEEP; sleep 1; if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then input keyevent $KEY_POWER; fi"
+        runShellCommand(host, port, keyPair, cmd).map { Unit }
+    }
 
     suspend fun wakeUp(
         host: String,

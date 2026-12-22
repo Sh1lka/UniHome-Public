@@ -1294,5 +1294,14 @@ class UniHomeCoreTest {
         val parsedSleep = UgoosRemoteBatteryParser.parseShellOutput(sleepingOut, nowSec = 1_797_800_000L)
         assertNull(parsedSleep.batteryPercent)
         assertTrue(parsedSleep.note.contains("UR02"))
+
+        // 5) UEVENT format matching Ugoos X5M UR02 (66%)
+        val ueventOut = """
+            MODEL:Ugoos X5M
+            UEVENT|hid-aa:bb:cc:dd:ee:ff-battery|POWER_SUPPLY_CAPACITY=66;POWER_SUPPLY_MODEL_NAME=UR02;
+        """.trimIndent()
+        val parsedUevent = UgoosRemoteBatteryParser.parseShellOutput(ueventOut, nowSec = 1_797_800_000L)
+        assertEquals(66, parsedUevent.batteryPercent)
+        assertEquals("UR02", parsedUevent.remoteName)
     }
 }

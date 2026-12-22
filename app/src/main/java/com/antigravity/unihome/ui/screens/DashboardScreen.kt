@@ -3571,7 +3571,7 @@ private fun TvRemoteControlPanel(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = if (remoteBatt != null) "$remoteBatt%" else if (ugoosConnected) "Спит" else "Не подкл.",
+                        text = if (remoteBatt != null) "$remoteBatt%" else if (ugoosConnected) "Нет данных" else "Не подкл.",
                         color = if (remoteBatt != null) battColor else AccentAmber,
                         fontSize = if (remoteBatt != null) 17.sp else 12.sp,
                         fontWeight = FontWeight.Bold
