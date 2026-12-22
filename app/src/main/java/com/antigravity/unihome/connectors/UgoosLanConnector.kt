@@ -222,7 +222,7 @@ object UgoosRemoteBatteryParser {
         var curName = ""
         var curConnected = false
         val nameRegex = Regex("""(?:name|mName|Alias|Remote device)\s*[:=]\s*["']?([^,\r\n"'\[\]]+)""", RegexOption.IGNORE_CASE)
-        val battRegex = Regex("""(?:mBatteryLevel|batteryLevel|battery_level|Battery\s*level|Battery\s*Level|getBatteryLevel\(\)|EXTRA_LEVEL|Battery)\s*(?:[:=]|\s+)\s*(-?\d{1,3})\s*%?""", RegexOption.IGNORE_CASE)
+        val battRegex = Regex("""(?:mBatteryLevel|batteryLevel|battery_level|Battery\s*level|Battery\s*Level|getBatteryLevel\(\)|EXTRA_LEVEL|Battery|batt(?:_level)?|capacity)\s*(?:[:=]|\s+)\s*(-?\d{1,3})\s*%?""", RegexOption.IGNORE_CASE)
         val bondedLineRegex = Regex("""[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}.*?\b(UR0[12]|Ugoos[^\r\n,]*|Remote[^\r\n,]*)""", RegexOption.IGNORE_CASE)
         val anyMacRegex = Regex("""\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b""")
         var curMac = ""
@@ -274,12 +274,23 @@ object UgoosRemoteBatteryParser {
             }
         }
 
+        val diagLines = lines
+            .filterNot { it.startsWith("MODEL:") || it.isBlank() }
+            .distinct()
+            .take(6)
+            .joinToString("\n")
+            .take(320)
+
         val note = when {
             bestBattery != null -> ""
+            bestRemoteName.isNotBlank() && diagLines.isNotBlank() ->
+                "Пульт «$bestRemoteName» найден, но заряд не распознан.\nДиагностика:\n$diagLines"
             bestRemoteName.isNotBlank() ->
-                "Пульт «$bestRemoteName» найден, но сейчас в спящем режиме — нажмите любую кнопку на пульте и обновите."
+                "Пульт «$bestRemoteName» найден, но заряд не передаётся — нажмите кнопку на пульте и обновите."
+            diagLines.isNotBlank() ->
+                "Приставка ответила, но заряд пульта не найден.\nДиагностика:\n$diagLines"
             else ->
-                "Приставка ответила, но BT-пульт не передал заряд (нажмите кнопку на пульте UR02, чтобы разбудить его)."
+                "Приставка ответила, но BT-пульт не передал заряд (нажмите кнопку на пульте UR02 и обновите)."
         }
 
         return UgoosRemoteBatteryInfo(
@@ -347,16 +358,17 @@ class UgoosLanConnector {
     ): Result<UgoosRemoteBatteryInfo> = withContext(Dispatchers.IO) {
         val cmd = buildString {
             append("echo \"MODEL:\$(getprop ro.product.model)\"; ")
+            append("echo \"PS_LIST:\$(ls /sys/class/power_supply/ 2>/dev/null | tr '\\n' ' ')\"; ")
             append("for p in /sys/class/power_supply/*; do ")
             append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
             append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
-            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE -B2 -A2 'mBatteryLevel|batteryLevel|battery_level|Battery[[:space:]]*level|Battery:' | head -n 80; ")
-            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE 'UR0[12]|Ugoos|Bonded devices:' | head -n 40; ")
-            append("logcat -d -t 1500 2>/dev/null | grep -iE 'mBatteryLevel|batteryLevel|battery_level|ACTION_BATTERY_LEVEL_CHANGED' | tail -n 15")
+            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE -B2 -A3 'batt|mBatteryLevel|batteryLevel|battery_level|UR0[12]|Ugoos' | head -n 90; ")
+            append("dumpsys input 2>/dev/null | grep -iE -B1 -A3 'battery|UR0[12]|Ugoos' | head -n 40; ")
+            append("logcat -d -t 1500 2>/dev/null | grep -iE 'batteryLevel|battery_level|mBatteryLevel|ACTION_BATTERY_LEVEL_CHANGED' | tail -n 15")
         }
         runShellCommand(host, port, keyPair, cmd).map { out ->
-            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(500)}")
+            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(700)}")
             UgoosRemoteBatteryParser.parseShellOutput(out)
         }
     }

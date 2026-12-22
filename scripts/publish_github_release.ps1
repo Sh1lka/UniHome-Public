@@ -32,6 +32,11 @@ try {
     $repoInfo = Invoke-RestMethod -Uri $apiBase -Headers $headers -Method Get
     Write-Output "Repo $Owner/$Repo already exists (private=$($repoInfo.private))"
 } catch {
+    $statusCode = $null
+    try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+    if ($statusCode -ne 404) {
+        throw "GitHub API error ($statusCode) checking $Owner/$Repo : $($_.Exception.Message)"
+    }
     Write-Output "Creating PUBLIC repository $Owner/$Repo..."
     $createBody = @{
         name        = $Repo
