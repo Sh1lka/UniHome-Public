@@ -223,6 +223,7 @@ object UgoosRemoteBatteryParser {
         var curConnected = false
         val nameRegex = Regex("""(?:name|mName|Alias|Remote device)\s*[:=]\s*["']?([^,\r\n"'\[\]]+)""", RegexOption.IGNORE_CASE)
         val battRegex = Regex("""(?:mBatteryLevel|batteryLevel|battery_level|Battery\s*level|Battery\s*Level|getBatteryLevel\(\)|EXTRA_LEVEL|Battery|batt(?:_level)?|capacity)\s*(?:[:=]|\s+)\s*(-?\d{1,3})\s*%?""", RegexOption.IGNORE_CASE)
+        val hexBattRegex = Regex("""(?:battery_level|batteryLevel|mBatteryLevel|batt(?:_level)?|0x2a19)\s*[:=\s]+0x([0-9A-Fa-f]{1,2})\b""", RegexOption.IGNORE_CASE)
         val bondedLineRegex = Regex("""[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}.*?\b(UR0[12]|Ugoos[^\r\n,]*|Remote[^\r\n,]*)""", RegexOption.IGNORE_CASE)
         val anyMacRegex = Regex("""\b([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\b""")
         var curMac = ""
@@ -272,23 +273,39 @@ object UgoosRemoteBatteryParser {
                     }
                 }
             }
+            hexBattRegex.find(line)?.let { m ->
+                val pct = m.groupValues[1].toIntOrNull(16)
+                if (pct != null && pct in 1..100 && bestScore < 90) {
+                    bestScore = 90
+                    bestBattery = pct
+                    bestConnected = true
+                }
+            }
         }
 
-        val diagLines = lines
-            .filterNot { it.startsWith("MODEL:") || it.isBlank() }
-            .distinct()
-            .take(6)
-            .joinToString("\n")
-            .take(320)
+        val interestingKeywords = listOf("batt", "level", "capacity", "power", "2a19", "180f", "mac:", "bt_diag:", "input:", "%")
+        val filteredDiag = lines.filterNot { line ->
+            val l = line.lowercase()
+            l.startsWith("model:") ||
+                l.startsWith("ps_list:") ||
+                l.contains("discoveryendms") ||
+                l.contains("scan mode") ||
+                l.contains("scan_mode") ||
+                l.contains("uid/pid=")
+        }.distinct()
+        val prioritizedDiag = (
+            filteredDiag.filter { l -> interestingKeywords.any { l.lowercase().contains(it) } } +
+                filteredDiag.filterNot { l -> interestingKeywords.any { l.lowercase().contains(it) } }
+            ).distinct().take(10).joinToString("\n").take(500)
 
         val note = when {
             bestBattery != null -> ""
-            bestRemoteName.isNotBlank() && diagLines.isNotBlank() ->
-                "Пульт «$bestRemoteName» найден, но заряд не распознан.\nДиагностика:\n$diagLines"
+            bestRemoteName.isNotBlank() && prioritizedDiag.isNotBlank() ->
+                "Пульт «$bestRemoteName» найден, но заряд не распознан.\nДиагностика:\n$prioritizedDiag"
             bestRemoteName.isNotBlank() ->
                 "Пульт «$bestRemoteName» найден, но заряд не передаётся — нажмите кнопку на пульте и обновите."
-            diagLines.isNotBlank() ->
-                "Приставка ответила, но заряд пульта не найден.\nДиагностика:\n$diagLines"
+            prioritizedDiag.isNotBlank() ->
+                "Приставка ответила, но заряд пульта не найден.\nДиагностика:\n$prioritizedDiag"
             else ->
                 "Приставка ответила, но BT-пульт не передал заряд (нажмите кнопку на пульте UR02 и обновите)."
         }
@@ -358,17 +375,20 @@ class UgoosLanConnector {
     ): Result<UgoosRemoteBatteryInfo> = withContext(Dispatchers.IO) {
         val cmd = buildString {
             append("echo \"MODEL:\$(getprop ro.product.model)\"; ")
-            append("echo \"PS_LIST:\$(ls /sys/class/power_supply/ 2>/dev/null | tr '\\n' ' ')\"; ")
             append("for p in /sys/class/power_supply/*; do ")
             append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
             append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
-            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE -B2 -A3 'batt|mBatteryLevel|batteryLevel|battery_level|UR0[12]|Ugoos' | head -n 90; ")
-            append("dumpsys input 2>/dev/null | grep -iE -B1 -A3 'battery|UR0[12]|Ugoos' | head -n 40; ")
-            append("logcat -d -t 1500 2>/dev/null | grep -iE 'batteryLevel|battery_level|mBatteryLevel|ACTION_BATTERY_LEVEL_CHANGED' | tail -n 15")
+            append("BT=\$(dumpsys bluetooth_manager 2>/dev/null); ")
+            append("echo \"\$BT\" | grep -iE 'batt|mBatteryLevel|batteryLevel|battery_level|2a19|180f' | head -n 40; ")
+            append("MAC=\$(echo \"\$BT\" | grep -iE 'UR0[12]|Ugoos' | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}' | head -n 1); ")
+            append("if [ -n \"\$MAC\" ]; then echo \"MAC:\$MAC\"; echo \"\$BT\" | grep -iE -A2 \"\$MAC\" | grep -ivE 'scan mode|scan_mode|discoveryend|uid/pid' | head -n 25; fi; ")
+            append("echo \"\$BT\" | grep -iE 'UR0[12]|Ugoos|Bonded devices:' | head -n 10; ")
+            append("dumpsys input 2>/dev/null | grep -iE 'battery|UR0[12]|Ugoos' | head -n 15; ")
+            append("logcat -d -t 2000 2>/dev/null | grep -iE 'batteryLevel|battery_level|mBatteryLevel|ACTION_BATTERY_LEVEL_CHANGED|2a19' | tail -n 10")
         }
         runShellCommand(host, port, keyPair, cmd).map { out ->
-            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(700)}")
+            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(900)}")
             UgoosRemoteBatteryParser.parseShellOutput(out)
         }
     }
