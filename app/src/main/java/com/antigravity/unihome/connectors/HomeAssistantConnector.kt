@@ -1,0 +1,328 @@
+package com.antigravity.unihome.connectors
+
+import android.content.Context
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
+import com.antigravity.unihome.model.*
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class DiscoveredHomeAssistantServer(
+    val name: String,
+    val baseUrl: String,
+    val version: String = ""
+)
+
+/**
+ * Home Assistant connector:
+ * 1. Local LAN discovery via Android NsdManager (`_home-assistant._tcp.`).
+ * 2. REST API (`GET /api/states`) using a Long-Lived Access Token (`Authorization: Bearer ...`).
+ * 3. Direct control (`POST /api/services/{domain}/{service}`) for lights, switches, climate, locks, vacuums, media players.
+ */
+class HomeAssistantConnector {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun discoverLocalServers(
+        context: Context,
+        durationMs: Long = 3500L
+    ): List<DiscoveredHomeAssistantServer> = withContext(Dispatchers.IO) {
+        val found = ConcurrentHashMap<String, DiscoveredHomeAssistantServer>()
+        val nsd = runCatching {
+            context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        }.getOrNull() ?: return@withContext emptyList()
+
+        val listener = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(serviceType: String) {}
+            override fun onDiscoveryStopped(serviceType: String) {}
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                runCatching { nsd.stopServiceDiscovery(this) }
+            }
+            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+
+            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    nsd.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            @Suppress("DEPRECATION")
+                            val host = info.host?.hostAddress?.trim().orEmpty()
+                            val port = if (info.port in 1..65535) info.port else 8123
+                            val attrs = info.attributes
+                            val attrBaseUrl = attrs["base_url"]?.decodeToString()?.trim().orEmpty()
+                            val internalUrl = attrs["internal_url"]?.decodeToString()?.trim().orEmpty()
+                            val locationName = attrs["location_name"]?.decodeToString()?.trim().orEmpty()
+                            val version = attrs["version"]?.decodeToString()?.trim().orEmpty()
+
+                            val url = when {
+                                internalUrl.startsWith("http") -> internalUrl.trimEnd('/')
+                                attrBaseUrl.startsWith("http") -> attrBaseUrl.trimEnd('/')
+                                host.isNotBlank() && !host.contains(':') -> "http://$host:$port"
+                                else -> return
+                            }
+                            val displayName = locationName.ifBlank { info.serviceName.orEmpty().ifBlank { "Home Assistant" } }
+                            found[url] = DiscoveredHomeAssistantServer(
+                                name = displayName,
+                                baseUrl = url,
+                                version = version
+                            )
+                        }
+                    })
+                }
+            }
+        }
+
+        try {
+            nsd.discoverServices("_home-assistant._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            delay(durationMs)
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
+        }
+
+        found.values.sortedBy { it.name.lowercase() }
+    }
+
+    suspend fun fetchDevices(
+        baseUrl: String,
+        accessToken: String,
+        defaultHome: HomeLocation
+    ): Result<List<UnifiedDevice>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            val req = Request.Builder()
+                .url("$cleanBase/api/states")
+                .header("Authorization", "Bearer ${accessToken.trim()}")
+                .header("Content-Type", "application/json")
+                .get()
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Home Assistant HTTP ${resp.code}: ${body.take(120)}")
+                }
+                val arr = JSONArray(body)
+                val out = mutableListOf<UnifiedDevice>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val device = parseEntity(obj, defaultHome) ?: continue
+                    out.add(device)
+                }
+                out
+            }
+        }
+    }
+
+    suspend fun toggleEntity(
+        baseUrl: String,
+        accessToken: String,
+        entityId: String,
+        turnOn: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            val domain = entityId.substringBefore('.').lowercase()
+            val (serviceDomain, serviceName) = when (domain) {
+                "lock" -> "lock" to if (turnOn) "unlock" else "lock"
+                "vacuum" -> "vacuum" to if (turnOn) "start" else "return_to_base"
+                "cover" -> "cover" to if (turnOn) "open_cover" else "close_cover"
+                else -> domain to if (turnOn) "turn_on" else "turn_off"
+            }
+            val payload = JSONObject().put("entity_id", entityId).toString()
+            val req = Request.Builder()
+                .url("$cleanBase/api/services/$serviceDomain/$serviceName")
+                .header("Authorization", "Bearer ${accessToken.trim()}")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty().take(120)
+                    throw IllegalStateException("HA $serviceDomain.$serviceName HTTP ${resp.code}: $err")
+                }
+            }
+        }
+    }
+
+    suspend fun setClimateTemperature(
+        baseUrl: String,
+        accessToken: String,
+        entityId: String,
+        temperature: Double
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            val payload = JSONObject()
+                .put("entity_id", entityId)
+                .put("temperature", temperature)
+                .toString()
+            val req = Request.Builder()
+                .url("$cleanBase/api/services/climate/set_temperature")
+                .header("Authorization", "Bearer ${accessToken.trim()}")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty().take(120)
+                    throw IllegalStateException("HA climate.set_temperature HTTP ${resp.code}: $err")
+                }
+            }
+        }
+    }
+
+    private fun parseEntity(obj: JSONObject, defaultHome: HomeLocation): UnifiedDevice? {
+        val entityId = obj.optString("entity_id", "").trim()
+        if (entityId.isBlank() || !entityId.contains('.')) return null
+
+        val domain = entityId.substringBefore('.').lowercase()
+        val stateStr = obj.optString("state", "").trim()
+        val attrs = obj.optJSONObject("attributes") ?: JSONObject()
+
+        val supportedDomains = setOf(
+            "light", "switch", "climate", "vacuum", "lock", "camera", "media_player", "sensor", "binary_sensor"
+        )
+        if (domain !in supportedDomains) return null
+
+        // For sensors, only keep useful smart-home telemetry (skip noisy system/uptime/sun sensors)
+        if (domain == "sensor" || domain == "binary_sensor") {
+            val devClass = attrs.optString("device_class", "").lowercase()
+            val allowedClasses = setOf(
+                "temperature", "humidity", "power", "energy", "voltage", "current",
+                "battery", "door", "window", "motion", "moisture", "smoke", "gas", "co2", "pm25"
+            )
+            if (devClass !in allowedClasses) return null
+        }
+
+        val friendlyName = attrs.optString("friendly_name", "").trim()
+            .ifBlank { entityId.substringAfter('.').replace('_', ' ') }
+        val isOnline = !stateStr.equals("unavailable", ignoreCase = true) &&
+            !stateStr.equals("unknown", ignoreCase = true)
+
+        val category = when (domain) {
+            "light" -> DeviceCategory.LIGHT
+            "switch" -> if (friendlyName.contains("розет", true) || friendlyName.contains("plug", true) || friendlyName.contains("socket", true)) {
+                DeviceCategory.SOCKET
+            } else {
+                DeviceCategory.SWITCH
+            }
+            "climate" -> DeviceCategory.CLIMATE_AC
+            "vacuum" -> DeviceCategory.VACUUM
+            "lock" -> DeviceCategory.DOOR_LOCK
+            "camera" -> DeviceCategory.CAMERA
+            "media_player" -> if (friendlyName.contains("tv", true) || friendlyName.contains("тв", true)) {
+                DeviceCategory.TV
+            } else {
+                DeviceCategory.SPEAKER
+            }
+            else -> DeviceCategory.SENSOR
+        }
+
+        val isOn: Boolean? = when (domain) {
+            "light", "switch" -> stateStr.equals("on", ignoreCase = true)
+            "climate" -> !stateStr.equals("off", ignoreCase = true) && isOnline
+            "vacuum" -> stateStr.equals("cleaning", ignoreCase = true)
+            "lock" -> stateStr.equals("unlocked", ignoreCase = true)
+            "media_player" -> stateStr.equals("playing", ignoreCase = true) || stateStr.equals("on", ignoreCase = true)
+            else -> null
+        }
+
+        val canToggle = domain in setOf("light", "switch", "climate", "vacuum", "lock", "media_player")
+        val canSetTemp = domain == "climate"
+
+        val devClass = attrs.optString("device_class", "").lowercase()
+        val numericState = stateStr.toDoubleOrNull()
+        val unit = attrs.optString("unit_of_measurement", "")
+
+        val temp = when {
+            domain == "climate" -> attrs.optDouble("current_temperature", Double.NaN).takeIf { !it.isNaN() }
+            devClass == "temperature" -> numericState
+            else -> null
+        }
+        val targetTemp = if (domain == "climate") {
+            attrs.optDouble("temperature", Double.NaN).takeIf { !it.isNaN() }
+        } else null
+        val hum = if (devClass == "humidity") numericState else null
+        val powerW = if (devClass == "power") {
+            numericState?.let { if (unit.equals("kW", true)) it * 1000.0 else it }
+        } else null
+        val volts = if (devClass == "voltage") numericState else null
+        val amps = if (devClass == "current") numericState else null
+        val batt = when {
+            devClass == "battery" -> numericState?.toInt()?.coerceIn(0, 100)
+            attrs.has("battery_level") -> attrs.optInt("battery_level", -1).takeIf { it in 0..100 }
+            else -> null
+        }
+        val brightness = if (domain == "light" && attrs.has("brightness")) {
+            val raw = attrs.optInt("brightness", -1)
+            if (raw in 0..255) ((raw * 100) / 255).coerceIn(1, 100) else null
+        } else null
+
+        val statusText = when {
+            !isOnline -> "Не в сети (HA)"
+            domain == "climate" && targetTemp != null -> "${stateStr.uppercase()} · Цель ${targetTemp.toInt()}°C"
+            domain == "sensor" && numericState != null -> "$stateStr $unit".trim()
+            else -> "HA · $stateStr"
+        }
+
+        return UnifiedDevice(
+            uid = "ha_${entityId.replace('.', '_')}",
+            name = friendlyName,
+            home = defaultHome,
+            room = "Home Assistant",
+            category = category,
+            primarySource = Ecosystem.HOME_ASSISTANT,
+            linkedSources = listOf(
+                DeviceSourceBinding(
+                    ecosystem = Ecosystem.HOME_ASSISTANT,
+                    externalId = entityId,
+                    rawName = friendlyName,
+                    model = domain
+                )
+            ),
+            isOnline = isOnline,
+            isOn = isOn,
+            temperature = temp,
+            targetTemperature = targetTemp,
+            minTemp = attrs.optDouble("min_temp", 16.0).takeIf { !it.isNaN() } ?: 16.0,
+            maxTemp = attrs.optDouble("max_temp", 30.0).takeIf { !it.isNaN() } ?: 30.0,
+            humidity = hum,
+            battery = batt,
+            powerWatts = powerW,
+            voltageVolts = volts,
+            currentAmps = amps,
+            brightness = brightness,
+            statusText = statusText,
+            canToggle = canToggle,
+            canSetTemp = canSetTemp
+        )
+    }
+
+    companion object {
+        fun normalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "http://$trimmed"
+            }
+        }
+    }
+}

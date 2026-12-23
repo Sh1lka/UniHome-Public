@@ -25,7 +25,8 @@ class UnifiedHomeRepository(
     val ugoos: UgoosLanConnector = UgoosLanConnector(),
     val eirc: EircSpbConnector = EircSpbConnector(),
     val googleHome: GoogleHomeConnector = GoogleHomeConnector(),
-    val honorChoice: HonorChoiceConnector = HonorChoiceConnector()
+    val honorChoice: HonorChoiceConnector = HonorChoiceConnector(),
+    val homeAssistant: HomeAssistantConnector = HomeAssistantConnector()
 ) {
     @Volatile private var cachedXiaomiDevices: List<UnifiedDevice>? = null
     @Volatile private var cachedXiaomiStatus: ConnectorStatus? = null
@@ -482,6 +483,35 @@ class UnifiedHomeRepository(
             }
         }
 
+        val homeAssistantJob = async {
+            val url = prefs.homeAssistantUrl
+            val token = prefs.homeAssistantToken
+            if (url.isBlank() || token.isBlank()) {
+                statuses[Ecosystem.HOME_ASSISTANT] = ConnectorStatus(
+                    Ecosystem.HOME_ASSISTANT, false, false, 0,
+                    "Укажите URL и Long-Lived токен HA"
+                )
+                emptyList()
+            } else {
+                homeAssistant.fetchDevices(url, token, HomeLocation.DEFAULT).fold(
+                    onSuccess = { list ->
+                        statuses[Ecosystem.HOME_ASSISTANT] = ConnectorStatus(
+                            Ecosystem.HOME_ASSISTANT, true, true, list.size,
+                            "Подключено (${list.size} устр.)", System.currentTimeMillis()
+                        )
+                        list
+                    },
+                    onFailure = { e ->
+                        statuses[Ecosystem.HOME_ASSISTANT] = ConnectorStatus(
+                            Ecosystem.HOME_ASSISTANT, true, false, 0,
+                            "Ошибка: ${e.message?.take(100)}"
+                        )
+                        emptyList()
+                    }
+                )
+            }
+        }
+
         val yandexRes = yandexJob.await()
         // Launch Yandex Glagol local WebSocket speaker probe immediately in parallel with Xiaomi/Tuya/Midea/SAURES
         val glagolJob = async {
@@ -517,6 +547,7 @@ class UnifiedHomeRepository(
         val sauresRes = sauresJob.await()
         val googleHomeRes = googleHomeJob.await()
         val honorRes = honorJob.await()
+        val homeAssistantRes = homeAssistantJob.await()
         val liveSpeakerStates = glagolJob.await()
         val quasarIrCaps = quasarIrJob.await()
 
@@ -630,6 +661,7 @@ class UnifiedHomeRepository(
         sauresRes?.let { liveDevices.addAll(it) }
         if (googleHomeRes.isNotEmpty()) liveDevices.addAll(googleHomeRes)
         if (honorRes.isNotEmpty()) liveDevices.addAll(honorRes)
+        if (homeAssistantRes.isNotEmpty()) liveDevices.addAll(homeAssistantRes)
 
         // Apply Yandex Glagol local WebSocket live playback state & Quasar IR capabilities
         val enrichedLiveDevices = liveDevices.map { dev ->
@@ -999,6 +1031,16 @@ class UnifiedHomeRepository(
             return Result.failure(IllegalStateException("Подключите ${device.primarySource.displayName} во вкладке «Подключения»"))
         }
 
+        device.bindingFor(Ecosystem.HOME_ASSISTANT)?.let { binding ->
+            if (prefs.homeAssistantUrl.isNotBlank() && prefs.homeAssistantToken.isNotBlank()) {
+                val res = homeAssistant.toggleEntity(prefs.homeAssistantUrl, prefs.homeAssistantToken, binding.externalId, turnOn)
+                return res.fold(
+                    onSuccess = { Result.success("${device.name}: ${if (turnOn) "Вкл" else "Выкл"}") },
+                    onFailure = { Result.failure(it) }
+                )
+            }
+        }
+
         // Multi-gang physical switch: toggle ALL channels atomically in a single Tuya batch POST (or Yandex master/per-channel)
         if (device.isMultiGang) {
             val stateWord = if (turnOn) "Всё включено" else "Всё выключено"
@@ -1085,6 +1127,12 @@ class UnifiedHomeRepository(
         device.bindingFor(Ecosystem.YANDEX)?.let { binding ->
             if (prefs.yandexToken.isNotBlank()) {
                 val res = yandex.setTargetTemperature(prefs.yandexToken, binding.externalId, temp)
+                if (res.isSuccess) return Result.success("Установлено ${temp.toInt()}°C")
+            }
+        }
+        device.bindingFor(Ecosystem.HOME_ASSISTANT)?.let { binding ->
+            if (prefs.homeAssistantUrl.isNotBlank() && prefs.homeAssistantToken.isNotBlank()) {
+                val res = homeAssistant.setClimateTemperature(prefs.homeAssistantUrl, prefs.homeAssistantToken, binding.externalId, temp)
                 if (res.isSuccess) return Result.success("Установлено ${temp.toInt()}°C")
             }
         }

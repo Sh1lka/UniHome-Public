@@ -59,6 +59,7 @@ private enum class OnboardingEcosystemOption(
     SAURES("SAURES (Счётчики)", "Умные счётчики электричества, воды и газа", 0xFF0EA5E9, Icons.Rounded.ElectricMeter),
     GOOGLE_HOME("Google Home", "Поиск Nest, Chromecast, Google TV в Wi-Fi + SDM Cloud", 0xFF4285F4, Icons.Rounded.Cast),
     HONOR_CHOICE("Honor / Honor Choice", "Поиск устройств Honor и Honor Choice (Wi-Fi / HiLink / BLE)", 0xFF00A8E8, Icons.Rounded.DevicesOther),
+    HOME_ASSISTANT("Home Assistant", "Автопоиск сервера в Wi-Fi и управление по Long-Lived токену", 0xFF18BCF2, Icons.Rounded.Dns),
     LOCAL_LAN("Камеры ONVIF и Android TV", "Автопоиск IP-камер (RTSP/PTZ) и приставок Ugoos в Wi-Fi", 0xFF10B981, Icons.Rounded.Radar)
 }
 

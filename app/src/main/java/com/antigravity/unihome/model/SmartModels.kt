@@ -17,6 +17,7 @@ enum class Ecosystem(
     SAURES("SAURES (Счётчики)", "SAURES", "ru.saures.app", 0xFF0EA5E9),
     GOOGLE_HOME("Google Home", "Google", "com.google.android.apps.chromecast.app", 0xFF4285F4),
     HONOR_CHOICE("Honor / Honor Choice", "Honor", "com.hihonor.magichome", 0xFF00A8E8),
+    HOME_ASSISTANT("Home Assistant", "HA", "io.homeassistant.companion.android", 0xFF18BCF2),
     LOCAL_ONVIF("RTSP / ONVIF", "ONVIF", "", 0xFF10B981)
 }
 

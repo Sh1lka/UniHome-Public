@@ -124,6 +124,10 @@ fun ConnectionsScreen(
     var honorManualRoom by remember { mutableStateOf("Гостиная") }
     var honorManualCategory by remember { mutableStateOf(DeviceCategory.LIGHT) }
 
+    // Home Assistant state
+    var haUrl by remember { mutableStateOf(prefs.homeAssistantUrl) }
+    var haToken by remember { mutableStateOf(prefs.homeAssistantToken) }
+
     var familyPin by remember { mutableStateOf("") }
     var showUpdateAdvanced by remember { mutableStateOf(false) }
     var updateRepo by remember { mutableStateOf(prefs.githubUpdateRepo) }
@@ -1273,6 +1277,106 @@ fun ConnectionsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Добавить $honorManualBrand")
+                        }
+                    }
+                }
+            }
+
+            // 5d. HOME ASSISTANT (mDNS + REST API)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.HOME_ASSISTANT,
+                    status = state.statuses[Ecosystem.HOME_ASSISTANT],
+                    subtitle = "Автопоиск сервера Home Assistant в локальной Wi-Fi сети и подключение через Long-Lived Access Token (свет, розетки, климат, пылесосы, замки, датчики)."
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { viewModel.scanHomeAssistantServers() },
+                            enabled = !state.isScanningHomeAssistant,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.isScanningHomeAssistant) "Поиск в Wi-Fi..." else "Найти сервер в Wi-Fi",
+                                fontSize = 12.sp
+                            )
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.HOME_ASSISTANT) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Home Assistant", tint = Color(Ecosystem.HOME_ASSISTANT.accentHex))
+                        }
+                    }
+
+                    if (state.discoveredHomeAssistant.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Найденные серверы Home Assistant:", color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            state.discoveredHomeAssistant.forEach { srv ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = SurfaceElevated,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(srv.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                if (srv.version.isNotBlank()) "${srv.baseUrl} • v${srv.version}" else srv.baseUrl,
+                                                color = TextSecondary,
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { haUrl = srv.baseUrl },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                                        ) {
+                                            Text("Выбрать", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = haUrl,
+                        onValueChange = { haUrl = it },
+                        label = { Text("URL сервера (например, http://192.168.1.100:8123)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = haToken,
+                        onValueChange = { haToken = it },
+                        label = { Text("Long-Lived Access Token") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.saveHomeAssistantCreds(haUrl, haToken) },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(Ecosystem.HOME_ASSISTANT.accentHex),
+                                contentColor = Color(0xFF04131E)
+                            )
+                        ) {
+                            Text("Подключить Home Assistant", fontWeight = FontWeight.Bold)
+                        }
+                        if (state.statuses[Ecosystem.HOME_ASSISTANT]?.isConfigured == true) {
+                            TextButton(onClick = {
+                                haUrl = ""
+                                haToken = ""
+                                viewModel.logoutHomeAssistant()
+                            }) {
+                                Text("Выйти", color = AccentCoral, fontSize = 12.sp)
+                            }
                         }
                     }
                 }

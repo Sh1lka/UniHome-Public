@@ -7,6 +7,7 @@ import com.antigravity.unihome.BuildConfig
 import com.antigravity.unihome.UniHomeApplication
 import com.antigravity.unihome.connectors.BleSmartDevice
 import com.antigravity.unihome.connectors.DiscoveredGoogleHomeDevice
+import com.antigravity.unihome.connectors.DiscoveredHomeAssistantServer
 import com.antigravity.unihome.connectors.DiscoveredHonorDevice
 import com.antigravity.unihome.connectors.DiscoveredOnvifCamera
 import com.antigravity.unihome.connectors.DiscoveredUgoosBox
@@ -103,6 +104,9 @@ data class UniHomeUiState(
     val isScanningHonor: Boolean = false,
     val discoveredHonor: List<DiscoveredHonorDevice> = emptyList(),
     val honorDevices: List<HonorDeviceConfig> = emptyList(),
+    // Home Assistant discovery
+    val isScanningHomeAssistant: Boolean = false,
+    val discoveredHomeAssistant: List<DiscoveredHomeAssistantServer> = emptyList(),
     // First-launch Onboarding Wizard
     val onboardingCompleted: Boolean = true,
     // ЕИРЦ СПб (ikus.pesc.ru) Monthly Auto-Submit of SAURES T1/T2 Readings
@@ -2703,6 +2707,44 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         val updated = prefs.getHonorDevices().filterNot { it.id == id }
         prefs.saveHonorDevices(updated)
         _state.update { it.copy(honorDevices = updated, toastMessage = "Устройство Honor удалено") }
+        syncAll()
+    }
+
+    // --- Home Assistant Discovery & Auth ---
+    fun scanHomeAssistantServers() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningHomeAssistant = true, discoveredHomeAssistant = emptyList()) }
+            val found = repo.homeAssistant.discoverLocalServers(app)
+            _state.update {
+                it.copy(
+                    isScanningHomeAssistant = false,
+                    discoveredHomeAssistant = found,
+                    toastMessage = if (found.isEmpty()) {
+                        "В локальной сети не найдено серверов Home Assistant"
+                    } else {
+                        "Найдено серверов Home Assistant: ${found.size}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun saveHomeAssistantCreds(url: String, token: String) {
+        val cleanUrl = url.trim()
+        val cleanToken = token.trim()
+        if (cleanUrl.isBlank() || cleanToken.isBlank()) {
+            _state.update { it.copy(toastMessage = "Укажите URL сервера и Long-Lived токен Home Assistant") }
+            return
+        }
+        prefs.homeAssistantUrl = cleanUrl
+        prefs.homeAssistantToken = cleanToken
+        _state.update { it.copy(toastMessage = "Home Assistant сохранён, синхронизирую...") }
+        syncAll()
+    }
+
+    fun logoutHomeAssistant() {
+        prefs.clearHomeAssistant()
+        _state.update { it.copy(toastMessage = "Home Assistant отключён") }
         syncAll()
     }
 

@@ -566,4 +566,20 @@ class SecurePrefs(context: Context) {
     var eircLastSubmitError: String
         get() = prefs.getString("eirc_last_submit_error", "").orEmpty()
         set(v) = prefs.edit().putString("eirc_last_submit_error", v.trim()).apply()
+
+    // --- Home Assistant (LAN mDNS + REST API Long-Lived Access Token) ---
+    var homeAssistantUrl: String
+        get() = prefs.getString("ha_base_url", "").orEmpty()
+        set(v) = prefs.edit().putString("ha_base_url", v.trim()).apply()
+
+    var homeAssistantToken: String
+        get() = prefs.getString("ha_access_token", "").orEmpty()
+        set(v) = prefs.edit().putString("ha_access_token", v.trim()).apply()
+
+    fun clearHomeAssistant() {
+        prefs.edit()
+            .remove("ha_base_url")
+            .remove("ha_access_token")
+            .apply()
+    }
 }

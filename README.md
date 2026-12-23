@@ -25,6 +25,7 @@
 - **SAURES:** умные счётчики воды, электричества и газа.
 - **Google Home:** автопоиск колонок Google Nest, Nest Hub, Chromecast и Google TV в локальной Wi-Fi сети (mDNS/Cast) + опционально Google SDM Cloud.
 - **Honor и Honor Choice:** автопоиск и добавление устройств по Wi-Fi (HiLink / Matter) и Bluetooth LE (лампы, очистители, пылесосы, датчики, роутеры).
+- **Home Assistant:** автопоиск сервера в локальной Wi-Fi сети (`_home-assistant._tcp.`) и прямое управление устройствами (свет, розетки, климат, пылесосы, замки, датчики) через Long-Lived Access Token.
 - **IP-камеры (RTSP / ONVIF PTZ)** и **Android TV / Ugoos (ADB по Wi-Fi):** автопоиск в домашней сети, заряд Bluetooth-пульта (UR02) и D-Pad навигация.
 
 ## Приватность и безопасность
