@@ -86,13 +86,16 @@ data class UniHomeUiState(
     val availableUpdate: AppReleaseInfo? = null,
     val updateStatusMessage: String = "Текущая версия: v${BuildConfig.VERSION_NAME}",
     val dismissUpdateBanner: Boolean = false,
-    // Ugoos X5M / Android TV Local ADB Connection & UR02 BT Remote Battery
+    // Ugoos / Android TV Local ADB Connection & BT Remote Battery (Per-Device!)
     val ugoosIp: String = "",
     val ugoosRemoteName: String = "UR02 (Bluetooth)",
     val ugoosRemoteNote: String? = null,
     val isScanningUgoos: Boolean = false,
     val isRefreshingUgoosBattery: Boolean = false,
     val discoveredUgoosBoxes: List<DiscoveredUgoosBox> = emptyList(),
+    val ugoosConfigsByUid: Map<String, com.antigravity.unihome.data.SecurePrefs.UgoosBoxConfig> = emptyMap(),
+    val ugoosNotesByUid: Map<String, String> = emptyMap(),
+    val refreshingUgoosUids: Set<String> = emptySet(),
     // Google Home & Honor / Honor Choice discovery & saved devices
     val isScanningGoogleHome: Boolean = false,
     val discoveredGoogleHome: List<DiscoveredGoogleHomeDevice> = emptyList(),
@@ -238,6 +241,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 timerClockMs = System.currentTimeMillis(),
                 ugoosIp = prefs.ugoosIp,
                 ugoosRemoteName = prefs.getCachedUgoosRemoteName(),
+                ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
                 googleHomeDevices = prefs.getGoogleHomeDevices(),
                 honorDevices = prefs.getHonorDevices(),
                 onboardingCompleted = prefs.onboardingCompleted,
@@ -344,8 +348,8 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             device.bindingFor(Ecosystem.YANDEX) != null
         ) {
             refreshYandexIrDeviceDetail(device)
-            if (repo.isUgoosSetTopBox(device) && prefs.ugoosIp.isNotBlank()) {
-                refreshUgoosRemoteBattery(silent = true)
+            if (repo.isUgoosSetTopBox(device) && repo.getUgoosConfigFor(device)?.ip?.isNotBlank() == true) {
+                refreshUgoosRemoteBattery(device, silent = true)
             }
         }
     }
@@ -1123,112 +1127,150 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // =========================================================================
-    // UGOOS X5M LOCAL ADB CONNECTION, UR02 BT REMOTE BATTERY & D-PAD CONTROL
+    // UGOOS / ANDROID TV BOXES LOCAL ADB CONNECTION, BT REMOTE BATTERY & D-PAD
+    // (Per-device so X4, X5M and any future TV boxes work independently!)
     // =========================================================================
 
-    fun saveAndConnectUgoosIp(rawIp: String) {
+    fun getUgoosConfigFor(device: UnifiedDevice) = repo.getUgoosConfigFor(device)
+
+    fun isUgoosSetTopBox(device: UnifiedDevice): Boolean = repo.isUgoosSetTopBox(device)
+
+    fun saveAndConnectUgoosIp(device: UnifiedDevice, rawIp: String) {
         val clean = rawIp.trim().substringBefore(":")
         if (clean.isBlank()) {
-            _state.update { it.copy(toastMessage = "Введите IP-адрес приставки Ugoos X5M") }
+            _state.update { it.copy(toastMessage = "Введите IP-адрес приставки «${device.name}»") }
             return
         }
-        prefs.ugoosIp = clean
-        _state.update { it.copy(ugoosIp = clean, ugoosRemoteNote = null) }
-        refreshUgoosRemoteBattery(silent = false)
+        prefs.saveUgoosIpFor(device.uid, clean, prefs.ugoosPort)
+        if (repo.isLegacyDefaultX5Box(device) && prefs.getUgoosBoxConfigs().size <= 1) {
+            prefs.ugoosIp = clean
+        }
+        _state.update { st ->
+            st.copy(
+                ugoosIp = if (repo.isLegacyDefaultX5Box(device)) clean else st.ugoosIp,
+                ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
+                ugoosNotesByUid = st.ugoosNotesByUid - device.uid
+            )
+        }
+        refreshUgoosRemoteBattery(device, silent = false)
     }
 
-    fun clearUgoosIp() {
-        prefs.ugoosIp = ""
-        _state.update {
-            it.copy(
-                ugoosIp = "",
-                ugoosRemoteNote = null,
+    fun clearUgoosIp(device: UnifiedDevice) {
+        prefs.clearUgoosBoxConfig(device.uid)
+        _state.update { st ->
+            st.copy(
+                ugoosIp = prefs.ugoosIp,
+                ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
+                ugoosNotesByUid = st.ugoosNotesByUid - device.uid,
                 discoveredUgoosBoxes = emptyList(),
-                toastMessage = "Подключение к Ugoos X5M сброшено"
+                toastMessage = "Подключение к «${device.name}» сброшено"
             )
         }
     }
 
-    fun scanUgoosBoxesOnLan() {
+    fun scanUgoosBoxesOnLan(device: UnifiedDevice? = null) {
         if (_state.value.isScanningUgoos) return
+        val noteKey = device?.uid ?: "__onboarding__"
+        val label = device?.name ?: "ТВ-приставка"
         viewModelScope.launch {
-            _state.update {
-                it.copy(
+            _state.update { st ->
+                st.copy(
                     isScanningUgoos = true,
                     discoveredUgoosBoxes = emptyList(),
-                    ugoosRemoteNote = "Ищу Ugoos X5M в домашней сети Wi-Fi (порт 5555)..."
+                    ugoosNotesByUid = st.ugoosNotesByUid + (noteKey to "Ищу ТВ-приставки в домашней сети Wi-Fi (порт 5555)...")
                 )
             }
             val found = repo.discoverUgoosBoxes()
-            if (found.size == 1) {
+            if (found.size == 1 && device != null) {
                 val box = found.first()
-                prefs.ugoosIp = box.ip
-                _state.update {
-                    it.copy(
+                prefs.saveUgoosIpFor(device.uid, box.ip, box.port, box.model)
+                if (repo.isLegacyDefaultX5Box(device) && prefs.getUgoosBoxConfigs().size <= 1) {
+                    prefs.ugoosIp = box.ip
+                }
+                _state.update { st ->
+                    st.copy(
                         isScanningUgoos = false,
                         discoveredUgoosBoxes = found,
-                        ugoosIp = box.ip,
-                        ugoosRemoteNote = null,
+                        ugoosIp = prefs.ugoosIp,
+                        ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
+                        ugoosNotesByUid = st.ugoosNotesByUid - noteKey,
                         toastMessage = "Найдена приставка ${box.model} (${box.ip})"
                     )
                 }
-                refreshUgoosRemoteBattery(silent = false)
+                refreshUgoosRemoteBattery(device, silent = false)
             } else {
-                _state.update {
-                    it.copy(
+                val note = if (found.isEmpty()) {
+                    "Приставки с портом 5555 не найдены. Включите на приставке: Настройки → Настройки Ugoos → Отладка → ADB по сети, либо введите IP вручную."
+                } else {
+                    "Найдено приставок: ${found.size} — выберите нужную для «$label» ниже."
+                }
+                _state.update { st ->
+                    st.copy(
                         isScanningUgoos = false,
                         discoveredUgoosBoxes = found,
-                        ugoosRemoteNote = if (found.isEmpty()) {
-                            "Ugoos X5M с портом 5555 не найден. Включите на приставке: Настройки → Настройки Ugoos → Отладка → ADB по сети, либо введите IP вручную."
-                        } else {
-                            "Найдено устройств: ${found.size} — выберите Ugoos X5M ниже."
-                        }
+                        ugoosNotesByUid = st.ugoosNotesByUid + (noteKey to note)
                     )
                 }
             }
         }
     }
 
-    fun refreshUgoosRemoteBattery(silent: Boolean = false) {
-        if (prefs.ugoosIp.isBlank()) {
-            if (!silent) _state.update { it.copy(toastMessage = "Сначала укажите IP-адрес Ugoos X5M") }
+    fun refreshUgoosRemoteBattery(device: UnifiedDevice, silent: Boolean = false) {
+        val cfg = repo.getUgoosConfigFor(device)
+        val ip = cfg?.ip.orEmpty().trim()
+        if (ip.isBlank()) {
+            if (!silent) _state.update { it.copy(toastMessage = "Сначала укажите IP-адрес «${device.name}»") }
             return
         }
         viewModelScope.launch {
-            _state.update { it.copy(isRefreshingUgoosBattery = true) }
-            val res = repo.refreshUgoosRemoteBattery()
+            _state.update { st ->
+                st.copy(
+                    isRefreshingUgoosBattery = true,
+                    refreshingUgoosUids = st.refreshingUgoosUids + device.uid
+                )
+            }
+            val res = repo.refreshUgoosRemoteBattery(device)
             res.fold(
                 onSuccess = { info ->
-                    val effectiveBatt = info.batteryPercent ?: prefs.getCachedUgoosRemoteBattery()
-                    val effectiveTs = if (info.batteryPercent != null) info.timestampSec else prefs.getCachedUgoosRemoteUpdatedSec()
-                    val remoteLabel = info.remoteName.ifBlank { prefs.getCachedUgoosRemoteName() }
+                    val updatedCfg = repo.getUgoosConfigFor(device)
+                    val effectiveBatt = info.batteryPercent ?: updatedCfg?.cachedBattery
+                    val effectiveTs = if (info.batteryPercent != null) info.timestampSec else updatedCfg?.updatedSec
+                    val remoteLabel = info.remoteName.ifBlank { updatedCfg?.remoteName ?: "BT-пульт" }
                     _state.update { st ->
-                        fun patch(d: UnifiedDevice): UnifiedDevice = if (repo.isUgoosSetTopBox(d)) {
+                        fun patch(d: UnifiedDevice): UnifiedDevice = if (d.uid == device.uid) {
                             d.copy(
                                 battery = effectiveBatt ?: d.battery,
                                 lastUpdatedSec = effectiveTs ?: d.lastUpdatedSec
                             )
                         } else d
+                        val nextNotes = if (info.note.isBlank()) {
+                            st.ugoosNotesByUid - device.uid
+                        } else {
+                            st.ugoosNotesByUid + (device.uid to info.note)
+                        }
                         st.copy(
-                            isRefreshingUgoosBattery = false,
+                            isRefreshingUgoosBattery = (st.refreshingUgoosUids - device.uid).isNotEmpty(),
+                            refreshingUgoosUids = st.refreshingUgoosUids - device.uid,
+                            ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
                             ugoosRemoteName = remoteLabel,
-                            ugoosRemoteNote = info.note.ifBlank { null },
+                            ugoosNotesByUid = nextNotes,
                             devices = st.devices.map(::patch),
                             activeDeviceDetail = st.activeDeviceDetail?.let(::patch),
                             toastMessage = when {
                                 silent -> st.toastMessage
                                 info.batteryPercent != null -> "Заряд пульта $remoteLabel: ${info.batteryPercent}%"
-                                else -> info.note.ifBlank { "Подключено к Ugoos X5M" }
+                                else -> info.note.ifBlank { "Подключено к «${device.name}»" }
                             }
                         )
                     }
                 },
                 onFailure = { err ->
-                    val errText = err.message ?: "Не удалось подключиться к Ugoos X5M (${prefs.ugoosIp}:5555)"
+                    val errText = err.message ?: "Не удалось подключиться к «${device.name}» ($ip:5555)"
                     _state.update { st ->
                         st.copy(
-                            isRefreshingUgoosBattery = false,
-                            ugoosRemoteNote = "Нет связи с ${prefs.ugoosIp}:5555 — проверьте, что приставка включена и активен «ADB по сети» ($errText)",
+                            isRefreshingUgoosBattery = (st.refreshingUgoosUids - device.uid).isNotEmpty(),
+                            refreshingUgoosUids = st.refreshingUgoosUids - device.uid,
+                            ugoosNotesByUid = st.ugoosNotesByUid + (device.uid to "Нет связи с $ip:5555 — проверьте, что приставка включена и активен «ADB по сети» ($errText)"),
                             toastMessage = if (silent) st.toastMessage else errText
                         )
                     }
@@ -1237,12 +1279,12 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun sendUgoosKey(keyCode: Int, label: String) {
+    fun sendUgoosKey(device: UnifiedDevice, keyCode: Int, label: String) {
         viewModelScope.launch {
-            val res = repo.sendUgoosKeyEvent(keyCode, label)
+            val res = repo.sendUgoosKeyEvent(device, keyCode, label)
             res.fold(
                 onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
-                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка отправки на Ugoos X5M") } }
+                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка отправки на «${device.name}»") } }
             )
         }
     }

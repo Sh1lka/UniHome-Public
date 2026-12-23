@@ -520,19 +520,41 @@ class UnifiedHomeRepository(
         val liveSpeakerStates = glagolJob.await()
         val quasarIrCaps = quasarIrJob.await()
 
-        // Optional silent Ugoos X5M BT remote battery refresh when LAN IP is configured
-        if (!onlyFastTelemetry && prefs.ugoosIp.isNotBlank()) {
-            runCatching {
-                ugoos.fetchRemoteBattery(prefs.ugoosIp, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
-                    .onSuccess { info ->
-                        if (info.batteryPercent != null) {
-                            prefs.saveCachedUgoosRemoteBattery(
-                                battery = info.batteryPercent,
-                                remoteName = info.remoteName,
-                                updatedSec = info.timestampSec
-                            )
+        // Optional silent per-device Ugoos / Android TV BT remote battery refresh
+        if (!onlyFastTelemetry) {
+            val boxConfigs = prefs.getUgoosBoxConfigs()
+            val kp = prefs.getOrCreateUgoosAdbKeyPair()
+            if (boxConfigs.isNotEmpty()) {
+                boxConfigs.forEach { (uid, cfg) ->
+                    if (cfg.ip.isNotBlank()) {
+                        runCatching {
+                            ugoos.fetchRemoteBattery(cfg.ip, cfg.port, kp).onSuccess { info ->
+                                if (info.batteryPercent != null || info.boxModel.isNotBlank()) {
+                                    prefs.saveCachedUgoosRemoteBatteryFor(
+                                        uid = uid,
+                                        battery = info.batteryPercent,
+                                        remoteName = info.remoteName,
+                                        boxModel = info.boxModel,
+                                        updatedSec = info.timestampSec
+                                    )
+                                }
+                            }
                         }
                     }
+                }
+            } else if (prefs.ugoosIp.isNotBlank()) {
+                runCatching {
+                    ugoos.fetchRemoteBattery(prefs.ugoosIp, prefs.ugoosPort, kp)
+                        .onSuccess { info ->
+                            if (info.batteryPercent != null) {
+                                prefs.saveCachedUgoosRemoteBattery(
+                                    battery = info.batteryPercent,
+                                    remoteName = info.remoteName,
+                                    updatedSec = info.timestampSec
+                                )
+                            }
+                        }
+                }
             }
         }
 
@@ -639,8 +661,9 @@ class UnifiedHomeRepository(
                 }
             }
             if (isUgoosSetTopBox(nextDev)) {
-                val cachedBatt = prefs.getCachedUgoosRemoteBattery()
-                val cachedTs = prefs.getCachedUgoosRemoteUpdatedSec()
+                val cfg = prefs.getUgoosBoxConfig(nextDev.uid, allowLegacyFallback = isLegacyDefaultX5Box(nextDev))
+                val cachedBatt = cfg?.cachedBattery
+                val cachedTs = cfg?.updatedSec
                 if (cachedBatt != null && nextDev.battery == null) {
                     nextDev = nextDev.copy(
                         battery = cachedBatt,
@@ -1184,25 +1207,52 @@ class UnifiedHomeRepository(
             .map { "${device.name}: ${button.name}" }
     }
 
-    fun isUgoosSetTopBox(dev: UnifiedDevice): Boolean =
-        dev.category == DeviceCategory.TV && (
-            dev.name.contains("приставка", ignoreCase = true) ||
-                dev.name.contains("ugoos", ignoreCase = true) ||
-                dev.bindingFor(Ecosystem.YANDEX)?.model?.contains("tv_box", ignoreCase = true) == true
-            )
+    fun isLegacyDefaultX5Box(dev: UnifiedDevice): Boolean =
+        dev.name.equals("ТВ приставка", ignoreCase = true) ||
+            dev.name.contains("x5", ignoreCase = true)
 
-    suspend fun refreshUgoosRemoteBattery(): Result<UgoosRemoteBatteryInfo> {
-        val ip = prefs.ugoosIp.trim()
+    fun isUgoosSetTopBox(dev: UnifiedDevice): Boolean {
+        if (prefs.getUgoosBoxConfigs().containsKey(dev.uid)) return true
+        if (dev.category != DeviceCategory.TV) return false
+        val n = dev.name.lowercase()
+        val m = dev.bindingFor(Ecosystem.YANDEX)?.model.orEmpty().lowercase()
+        return n.contains("приставка") ||
+            n.contains("ugoos") ||
+            n.contains("x4") ||
+            n.contains("x5") ||
+            n.contains("am6") ||
+            n.contains("tox") ||
+            n.contains("android tv") ||
+            n.contains("tv box") ||
+            n.contains("tvbox") ||
+            n.contains("mi box") ||
+            n.contains("ми бокс") ||
+            n.contains("box") ||
+            m.contains("tv_box")
+    }
+
+    fun getUgoosConfigFor(dev: UnifiedDevice): SecurePrefs.UgoosBoxConfig? =
+        prefs.getUgoosBoxConfig(dev.uid, allowLegacyFallback = isLegacyDefaultX5Box(dev))
+
+    suspend fun refreshUgoosRemoteBattery(device: UnifiedDevice): Result<UgoosRemoteBatteryInfo> {
+        val cfg = getUgoosConfigFor(device)
+        val ip = cfg?.ip.orEmpty().trim()
+        val port = cfg?.port ?: prefs.ugoosPort
         if (ip.isBlank()) {
-            return Result.failure(IllegalStateException("Укажите IP-адрес Ugoos X5M"))
+            return Result.failure(IllegalStateException("Укажите IP-адрес приставки «${device.name}»"))
         }
-        val res = ugoos.fetchRemoteBattery(ip, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
+        val res = ugoos.fetchRemoteBattery(ip, port, prefs.getOrCreateUgoosAdbKeyPair())
         res.onSuccess { info ->
-            prefs.saveCachedUgoosRemoteBattery(
+            prefs.saveCachedUgoosRemoteBatteryFor(
+                uid = device.uid,
                 battery = info.batteryPercent,
                 remoteName = info.remoteName,
+                boxModel = info.boxModel,
                 updatedSec = info.timestampSec
             )
+            if (isLegacyDefaultX5Box(device) && prefs.getUgoosBoxConfigs().size <= 1) {
+                prefs.saveCachedUgoosRemoteBattery(info.batteryPercent, info.remoteName, info.timestampSec)
+            }
         }
         return res
     }
@@ -1210,13 +1260,16 @@ class UnifiedHomeRepository(
     suspend fun discoverUgoosBoxes(): List<DiscoveredUgoosBox> =
         ugoos.discoverBoxesOnLan(prefs.getOrCreateUgoosAdbKeyPair(), prefs.ugoosPort)
 
-    suspend fun sendUgoosKeyEvent(keyCode: Int, label: String): Result<String> {
-        val ip = prefs.ugoosIp.trim()
+    suspend fun sendUgoosKeyEvent(device: UnifiedDevice, keyCode: Int, label: String): Result<String> {
+        val cfg = getUgoosConfigFor(device)
+        val ip = cfg?.ip.orEmpty().trim()
+        val port = cfg?.port ?: prefs.ugoosPort
         if (ip.isBlank()) {
-            return Result.failure(IllegalStateException("Укажите IP-адрес Ugoos X5M"))
+            return Result.failure(IllegalStateException("Укажите IP-адрес приставки «${device.name}»"))
         }
-        return ugoos.sendKeyEvent(ip, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair(), keyCode)
-            .map { "Ugoos X5M: $label" }
+        val title = cfg?.boxModel?.takeIf { it.isNotBlank() } ?: device.name
+        return ugoos.sendKeyEvent(ip, port, prefs.getOrCreateUgoosAdbKeyPair(), keyCode)
+            .map { "$title: $label" }
     }
 
     suspend fun setDevicePowerExplicit(
@@ -1229,14 +1282,15 @@ class UnifiedHomeRepository(
         }
         val label = if (turnOn) "Питание: Вкл" else "Питание: Выкл"
 
-        // If Ugoos X5M is configured on LAN, use direct Wi-Fi SLEEP / WAKEUP and return immediately
+        // If this TV box has a configured LAN ADB IP, use direct Wi-Fi SLEEP / WAKEUP and return immediately
         // on success. Sending Yandex IR on_off afterwards acts as a power TOGGLE on IR remotes and
         // wakes the box/TV right back up!
-        if (isUgoosSetTopBox(device) && prefs.ugoosIp.isNotBlank()) {
+        val boxCfg = if (isUgoosSetTopBox(device)) getUgoosConfigFor(device) else null
+        if (boxCfg != null && boxCfg.ip.isNotBlank()) {
             val lanRes = if (turnOn) {
-                ugoos.wakeUp(prefs.ugoosIp, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
+                ugoos.wakeUp(boxCfg.ip, boxCfg.port, prefs.getOrCreateUgoosAdbKeyPair())
             } else {
-                ugoos.putToSleep(prefs.ugoosIp, prefs.ugoosPort, prefs.getOrCreateUgoosAdbKeyPair())
+                ugoos.putToSleep(boxCfg.ip, boxCfg.port, prefs.getOrCreateUgoosAdbKeyPair())
             }
             if (lanRes.isSuccess) {
                 return Result.success("${device.name}: $label (Wi-Fi)")

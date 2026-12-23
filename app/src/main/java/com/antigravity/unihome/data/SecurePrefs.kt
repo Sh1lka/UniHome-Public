@@ -360,7 +360,17 @@ class SecurePrefs(context: Context) {
         prefs.edit().putString("power_hist_$deviceKey", json.encodeToString(points)).apply()
     }
 
-    // --- Ugoos X5M / Android TV Local ADB Connection & BT Remote (UR02) Battery Cache ---
+    // --- Ugoos / Android TV Boxes Local ADB Connections & BT Remote Battery Cache (Per-Device!) ---
+    @kotlinx.serialization.Serializable
+    data class UgoosBoxConfig(
+        val ip: String = "",
+        val port: Int = 5555,
+        val boxModel: String = "",
+        val remoteName: String = "BT-пульт",
+        val cachedBattery: Int? = null,
+        val updatedSec: Long? = null
+    )
+
     var ugoosIp: String
         get() = prefs.getString("ugoos_lan_ip", "").orEmpty()
         set(v) = prefs.edit().putString("ugoos_lan_ip", v.trim()).apply()
@@ -368,6 +378,75 @@ class SecurePrefs(context: Context) {
     var ugoosPort: Int
         get() = prefs.getInt("ugoos_lan_port", 5555)
         set(v) = prefs.edit().putInt("ugoos_lan_port", v.coerceIn(1, 65535)).apply()
+
+    fun getUgoosBoxConfigs(): Map<String, UgoosBoxConfig> {
+        val raw = prefs.getString("ugoos_boxes_by_uid_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<Map<String, UgoosBoxConfig>>(raw) }
+        }
+        return emptyMap()
+    }
+
+    fun saveUgoosBoxConfigs(map: Map<String, UgoosBoxConfig>) {
+        prefs.edit().putString("ugoos_boxes_by_uid_json", json.encodeToString(map)).apply()
+    }
+
+    fun getUgoosBoxConfig(uid: String, allowLegacyFallback: Boolean = false): UgoosBoxConfig? {
+        val all = getUgoosBoxConfigs()
+        all[uid]?.let { return it }
+        if (allowLegacyFallback && all.isEmpty() && ugoosIp.isNotBlank()) {
+            return UgoosBoxConfig(
+                ip = ugoosIp,
+                port = ugoosPort,
+                boxModel = "Android TV / Ugoos",
+                remoteName = getCachedUgoosRemoteName(),
+                cachedBattery = getCachedUgoosRemoteBattery(),
+                updatedSec = getCachedUgoosRemoteUpdatedSec()
+            )
+        }
+        return null
+    }
+
+    fun saveUgoosIpFor(uid: String, ip: String, port: Int = 5555, boxModel: String = "") {
+        val cleanIp = ip.trim()
+        val all = getUgoosBoxConfigs().toMutableMap()
+        val prev = all[uid]
+        all[uid] = (prev ?: UgoosBoxConfig()).copy(
+            ip = cleanIp,
+            port = port.coerceIn(1, 65535),
+            boxModel = boxModel.ifBlank { prev?.boxModel.orEmpty() }
+        )
+        saveUgoosBoxConfigs(all)
+    }
+
+    fun clearUgoosBoxConfig(uid: String) {
+        val all = getUgoosBoxConfigs().toMutableMap()
+        val removed = all.remove(uid)
+        saveUgoosBoxConfigs(all)
+        if (removed != null && removed.ip == ugoosIp) {
+            ugoosIp = ""
+        } else if (all.isEmpty() && ugoosIp.isNotBlank()) {
+            ugoosIp = ""
+        }
+    }
+
+    fun saveCachedUgoosRemoteBatteryFor(
+        uid: String,
+        battery: Int?,
+        remoteName: String?,
+        boxModel: String?,
+        updatedSec: Long
+    ) {
+        val all = getUgoosBoxConfigs().toMutableMap()
+        val prev = all[uid] ?: getUgoosBoxConfig(uid, allowLegacyFallback = true) ?: UgoosBoxConfig()
+        all[uid] = prev.copy(
+            cachedBattery = if (battery != null && battery in 0..100) battery else prev.cachedBattery,
+            updatedSec = if (battery != null && battery in 0..100) updatedSec else prev.updatedSec,
+            remoteName = remoteName?.takeIf { it.isNotBlank() }?.trim() ?: prev.remoteName,
+            boxModel = boxModel?.takeIf { it.isNotBlank() }?.trim() ?: prev.boxModel
+        )
+        saveUgoosBoxConfigs(all)
+    }
 
     fun getCachedUgoosRemoteBattery(): Int? {
         val v = prefs.getInt("ugoos_remote_battery", -1)

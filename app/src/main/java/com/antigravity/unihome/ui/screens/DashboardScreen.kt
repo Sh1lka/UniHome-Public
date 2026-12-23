@@ -1040,23 +1040,24 @@ fun DashboardScreen(
                 state.speakerSleepTimerRecords
             )
             val detailTimerSec = detailTimerEnd?.let { ((it - state.timerClockMs) / 1000L).coerceAtLeast(0L) }
+            val boxCfg = viewModel.getUgoosConfigFor(detailDevice)
             DeviceDetailSheetContent(
                 device = detailDevice,
                 roomsByHome = availableRoomsForHome,
                 isSyncingBleLock = state.isSyncingBleLock,
                 isRefreshingLockHistory = state.isRefreshingLockHistory,
                 sleepTimerRemainingSec = detailTimerSec,
-                ugoosIp = state.ugoosIp,
-                ugoosRemoteName = state.ugoosRemoteName,
-                ugoosRemoteNote = state.ugoosRemoteNote,
+                ugoosIp = boxCfg?.ip.orEmpty(),
+                ugoosRemoteName = boxCfg?.remoteName?.ifBlank { "BT-пульт" } ?: "BT-пульт",
+                ugoosRemoteNote = state.ugoosNotesByUid[detailDevice.uid],
                 isScanningUgoos = state.isScanningUgoos,
-                isRefreshingUgoosBattery = state.isRefreshingUgoosBattery,
+                isRefreshingUgoosBattery = detailDevice.uid in state.refreshingUgoosUids,
                 discoveredUgoosBoxes = state.discoveredUgoosBoxes,
-                onSaveUgoosIp = { ip -> viewModel.saveAndConnectUgoosIp(ip) },
-                onClearUgoosIp = { viewModel.clearUgoosIp() },
-                onScanUgoos = { viewModel.scanUgoosBoxesOnLan() },
-                onRefreshUgoosBattery = { viewModel.refreshUgoosRemoteBattery(silent = false) },
-                onSendUgoosKey = { code, lbl -> viewModel.sendUgoosKey(code, lbl) },
+                onSaveUgoosIp = { ip -> viewModel.saveAndConnectUgoosIp(detailDevice, ip) },
+                onClearUgoosIp = { viewModel.clearUgoosIp(detailDevice) },
+                onScanUgoos = { viewModel.scanUgoosBoxesOnLan(detailDevice) },
+                onRefreshUgoosBattery = { viewModel.refreshUgoosRemoteBattery(detailDevice, silent = false) },
+                onSendUgoosKey = { code, lbl -> viewModel.sendUgoosKey(detailDevice, code, lbl) },
                 onToggle = { viewModel.toggleDevice(detailDevice) },
                 onPowerExplicit = { turnOn -> viewModel.sendDevicePowerExplicit(detailDevice, turnOn) },
                 onToggleChannel = { ch -> viewModel.toggleSwitchChannel(detailDevice, ch) },
@@ -2826,9 +2827,16 @@ private fun TvRemoteControlPanel(
     val inputCap = device.modeCapabilities.firstOrNull { it.instance == "input_source" }
     var showNumpad by remember(device.uid) { mutableStateOf(false) }
     val hasTimer = sleepTimerRemainingSec != null && sleepTimerRemainingSec > 0L
-    val isSetTopBox = device.name.contains("приставка", ignoreCase = true) ||
-        device.name.contains("ugoos", ignoreCase = true) ||
-        device.bindingFor(Ecosystem.YANDEX)?.model?.contains("tv_box", ignoreCase = true) == true
+    val isSetTopBox = remember(device.uid, device.name, device.category, ugoosIp) {
+        val n = device.name.lowercase()
+        val m = device.bindingFor(Ecosystem.YANDEX)?.model.orEmpty().lowercase()
+        ugoosIp.isNotBlank() || (device.category == DeviceCategory.TV && (
+            n.contains("приставка") || n.contains("ugoos") || n.contains("x4") || n.contains("x5") ||
+                n.contains("am6") || n.contains("tox") || n.contains("android tv") ||
+                n.contains("tv box") || n.contains("tvbox") || n.contains("mi box") ||
+                n.contains("ми бокс") || n.contains("box") || m.contains("tv_box")
+            ))
+    }
     val ugoosConnected = isSetTopBox && ugoosIp.isNotBlank()
     var showUgoosSetup by remember(device.uid, ugoosIp) { mutableStateOf(isSetTopBox && ugoosIp.isBlank()) }
     var ipInput by remember(ugoosIp) { mutableStateOf(ugoosIp) }
@@ -3569,7 +3577,7 @@ private fun TvRemoteControlPanel(
                         if (isSetTopBox && ugoosIp.isNotBlank()) {
                             val upd = device.formatLastUpdated()
                             Text(
-                                text = if (upd != null) "Ugoos X5M ($ugoosIp) • $upd" else "Ugoos X5M ($ugoosIp)",
+                                text = if (upd != null) "${device.name} ($ugoosIp) • $upd" else "${device.name} ($ugoosIp)",
                                 color = TextSecondary,
                                 fontSize = 11.sp
                             )
