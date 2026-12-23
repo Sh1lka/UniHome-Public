@@ -8,7 +8,9 @@ import com.antigravity.unihome.connectors.TuyaSharingSession
 import com.antigravity.unihome.model.CameraConfig
 import com.antigravity.unihome.model.DevicePlacementOverride
 import com.antigravity.unihome.model.Ecosystem
+import com.antigravity.unihome.model.GoogleHomeDeviceConfig
 import com.antigravity.unihome.model.HomeLocation
+import com.antigravity.unihome.model.HonorDeviceConfig
 import com.antigravity.unihome.model.ScenarioActionSpec
 import com.antigravity.unihome.model.SmartScenario
 import kotlinx.serialization.encodeToString
@@ -405,5 +407,39 @@ class SecurePrefs(context: Context) {
             .putString("ugoos_adb_pub_b64", newPub)
             .apply()
         return fresh
+    }
+
+    // --- Google Home (Local Cast/mDNS + optional Google SDM Cloud) ---
+    var googleSdmProjectId: String
+        get() = prefs.getString("google_sdm_project_id", "").orEmpty()
+        set(v) = prefs.edit().putString("google_sdm_project_id", v.trim()).apply()
+
+    var googleSdmAccessToken: String
+        get() = prefs.getString("google_sdm_access_token", "").orEmpty()
+        set(v) = prefs.edit().putString("google_sdm_access_token", v.trim()).apply()
+
+    fun getGoogleHomeDevices(): List<GoogleHomeDeviceConfig> {
+        val raw = prefs.getString("google_home_devices_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<GoogleHomeDeviceConfig>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun saveGoogleHomeDevices(list: List<GoogleHomeDeviceConfig>) {
+        prefs.edit().putString("google_home_devices_json", json.encodeToString(list)).apply()
+    }
+
+    // --- Honor & Honor Choice (LAN mDNS / HiLink / BLE) ---
+    fun getHonorDevices(): List<HonorDeviceConfig> {
+        val raw = prefs.getString("honor_devices_json", null)
+        if (!raw.isNullOrBlank()) {
+            runCatching { return json.decodeFromString<List<HonorDeviceConfig>>(raw) }
+        }
+        return emptyList()
+    }
+
+    fun saveHonorDevices(list: List<HonorDeviceConfig>) {
+        prefs.edit().putString("honor_devices_json", json.encodeToString(list)).apply()
     }
 }

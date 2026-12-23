@@ -57,6 +57,8 @@ private enum class OnboardingEcosystemOption(
     TUYA("Tuya Smart / Smart Life", "Вход по QR-коду: розетки, автоматы кВт, датчики климата", 0xFFEF4444, Icons.Rounded.QrCode2),
     MIDEA("SmartHome (Midea)", "Водонагреватели, кондиционеры и техника Midea", 0xFF3B82F6, Icons.Rounded.AcUnit),
     SAURES("SAURES (Счётчики)", "Умные счётчики электричества, воды и газа", 0xFF0EA5E9, Icons.Rounded.ElectricMeter),
+    GOOGLE_HOME("Google Home", "Поиск Nest, Chromecast, Google TV в Wi-Fi + SDM Cloud", 0xFF4285F4, Icons.Rounded.Cast),
+    HONOR_CHOICE("Honor / Honor Choice", "Поиск устройств Honor и Honor Choice (Wi-Fi / HiLink / BLE)", 0xFF00A8E8, Icons.Rounded.DevicesOther),
     LOCAL_LAN("Камеры ONVIF и Android TV", "Автопоиск IP-камер (RTSP/PTZ) и приставок Ugoos в Wi-Fi", 0xFF10B981, Icons.Rounded.Radar)
 }
 

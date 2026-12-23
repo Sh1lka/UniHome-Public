@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.antigravity.unihome.BuildConfig
 import com.antigravity.unihome.UniHomeApplication
 import com.antigravity.unihome.connectors.BleSmartDevice
+import com.antigravity.unihome.connectors.DiscoveredGoogleHomeDevice
+import com.antigravity.unihome.connectors.DiscoveredHonorDevice
 import com.antigravity.unihome.connectors.DiscoveredOnvifCamera
 import com.antigravity.unihome.connectors.DiscoveredUgoosBox
 import com.antigravity.unihome.connectors.TuyaQrChallenge
@@ -88,6 +90,13 @@ data class UniHomeUiState(
     val isScanningUgoos: Boolean = false,
     val isRefreshingUgoosBattery: Boolean = false,
     val discoveredUgoosBoxes: List<DiscoveredUgoosBox> = emptyList(),
+    // Google Home & Honor / Honor Choice discovery & saved devices
+    val isScanningGoogleHome: Boolean = false,
+    val discoveredGoogleHome: List<DiscoveredGoogleHomeDevice> = emptyList(),
+    val googleHomeDevices: List<GoogleHomeDeviceConfig> = emptyList(),
+    val isScanningHonor: Boolean = false,
+    val discoveredHonor: List<DiscoveredHonorDevice> = emptyList(),
+    val honorDevices: List<HonorDeviceConfig> = emptyList(),
     // First-launch Onboarding Wizard
     val onboardingCompleted: Boolean = true
 )
@@ -101,6 +110,108 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
     private var speakerTimerTickJob: Job? = null
     private var speakerLivePollJob: Job? = null
     private var initialBleLockSyncTriggered = false
+
+    private data class PendingDeviceMutation(
+        val expiresAtMs: Long,
+        val isOn: Boolean? = null,
+        val statusText: String? = null,
+        val modes: Map<String, String> = emptyMap(),
+        val ranges: Map<String, Double> = emptyMap(),
+        val toggles: Map<String, Boolean> = emptyMap()
+    )
+
+    private val pendingMutations = mutableMapOf<String, PendingDeviceMutation>()
+
+    private fun recordPendingMode(uid: String, instance: String, value: String, isOn: Boolean? = null, statusText: String? = null) {
+        val prev = pendingMutations[uid]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+        pendingMutations[uid] = PendingDeviceMutation(
+            expiresAtMs = System.currentTimeMillis() + 30_000L,
+            isOn = isOn ?: prev?.isOn,
+            statusText = statusText ?: prev?.statusText,
+            modes = (prev?.modes ?: emptyMap()) + (instance to value),
+            ranges = prev?.ranges ?: emptyMap(),
+            toggles = prev?.toggles ?: emptyMap()
+        )
+    }
+
+    private fun recordPendingRange(uid: String, instance: String, value: Double) {
+        val prev = pendingMutations[uid]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+        pendingMutations[uid] = PendingDeviceMutation(
+            expiresAtMs = System.currentTimeMillis() + 30_000L,
+            isOn = prev?.isOn,
+            statusText = prev?.statusText,
+            modes = prev?.modes ?: emptyMap(),
+            ranges = (prev?.ranges ?: emptyMap()) + (instance to value),
+            toggles = prev?.toggles ?: emptyMap()
+        )
+    }
+
+    private fun recordPendingToggle(uid: String, instance: String, value: Boolean) {
+        val prev = pendingMutations[uid]?.takeIf { it.expiresAtMs > System.currentTimeMillis() }
+        pendingMutations[uid] = PendingDeviceMutation(
+            expiresAtMs = System.currentTimeMillis() + 30_000L,
+            isOn = prev?.isOn,
+            statusText = prev?.statusText,
+            modes = prev?.modes ?: emptyMap(),
+            ranges = prev?.ranges ?: emptyMap(),
+            toggles = (prev?.toggles ?: emptyMap()) + (instance to value)
+        )
+    }
+
+    private fun clearPendingField(uid: String, modeInstance: String? = null, rangeInstance: String? = null, toggleInstance: String? = null) {
+        val cur = pendingMutations[uid] ?: return
+        val nextModes = if (modeInstance != null) cur.modes - modeInstance else cur.modes
+        val nextRanges = if (rangeInstance != null) cur.ranges - rangeInstance else cur.ranges
+        val nextToggles = if (toggleInstance != null) cur.toggles - toggleInstance else cur.toggles
+        if (nextModes.isEmpty() && nextRanges.isEmpty() && nextToggles.isEmpty() && cur.isOn == null) {
+            pendingMutations.remove(uid)
+        } else {
+            pendingMutations[uid] = cur.copy(modes = nextModes, ranges = nextRanges, toggles = nextToggles)
+        }
+    }
+
+    private fun applyPendingMutations(dev: UnifiedDevice): UnifiedDevice {
+        val pending = pendingMutations[dev.uid] ?: return dev
+        val now = System.currentTimeMillis()
+        if (pending.expiresAtMs <= now) {
+            pendingMutations.remove(dev.uid)
+            return dev
+        }
+        val remainingModes = pending.modes.filter { (inst, expected) ->
+            dev.modeCapabilities.firstOrNull { it.instance == inst }?.currentValue != expected
+        }
+        val remainingRanges = pending.ranges.filter { (inst, expected) ->
+            val actual = dev.rangeCapabilities.firstOrNull { it.instance == inst }?.currentValue
+            actual == null || kotlin.math.abs(actual - expected) > 0.01
+        }
+        val remainingToggles = pending.toggles.filter { (inst, expected) ->
+            dev.toggleCapabilities.firstOrNull { it.instance == inst }?.currentValue != expected
+        }
+        val remainingIsOn = pending.isOn?.takeIf { dev.isOn != it }
+        if (remainingModes.isEmpty() && remainingRanges.isEmpty() && remainingToggles.isEmpty() && remainingIsOn == null) {
+            pendingMutations.remove(dev.uid)
+            return dev
+        }
+        pendingMutations[dev.uid] = pending.copy(
+            isOn = remainingIsOn,
+            modes = remainingModes,
+            ranges = remainingRanges,
+            toggles = remainingToggles
+        )
+        return dev.copy(
+            isOn = remainingIsOn ?: dev.isOn,
+            statusText = if (remainingModes.containsKey("thermostat") && pending.statusText != null) pending.statusText else dev.statusText,
+            modeCapabilities = if (remainingModes.isEmpty()) dev.modeCapabilities else dev.modeCapabilities.map { cap ->
+                remainingModes[cap.instance]?.let { cap.copy(currentValue = it) } ?: cap
+            },
+            rangeCapabilities = if (remainingRanges.isEmpty()) dev.rangeCapabilities else dev.rangeCapabilities.map { cap ->
+                remainingRanges[cap.instance]?.let { cap.copy(currentValue = it) } ?: cap
+            },
+            toggleCapabilities = if (remainingToggles.isEmpty()) dev.toggleCapabilities else dev.toggleCapabilities.map { cap ->
+                remainingToggles[cap.instance]?.let { cap.copy(currentValue = it) } ?: cap
+            }
+        )
+    }
 
     private val _state = MutableStateFlow(
         run {
@@ -116,6 +227,8 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 timerClockMs = System.currentTimeMillis(),
                 ugoosIp = prefs.ugoosIp,
                 ugoosRemoteName = prefs.getCachedUgoosRemoteName(),
+                googleHomeDevices = prefs.getGoogleHomeDevices(),
+                honorDevices = prefs.getHonorDevices(),
                 onboardingCompleted = prefs.onboardingCompleted
             )
         }
@@ -256,10 +369,11 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             val cookies = readYandexWebCookies()
             if (cookies.isNullOrBlank()) return@launch
             repo.enrichYandexDeviceFromQuasar(device, cookies).onSuccess { enriched ->
+                val patched = applyPendingMutations(enriched)
                 _state.update { st ->
                     st.copy(
-                        devices = st.devices.map { if (it.uid == enriched.uid) enriched else it },
-                        activeDeviceDetail = if (st.activeDeviceDetail?.uid == enriched.uid) enriched else st.activeDeviceDetail
+                        devices = st.devices.map { if (it.uid == patched.uid) patched else it },
+                        activeDeviceDetail = if (st.activeDeviceDetail?.uid == patched.uid) patched else st.activeDeviceDetail
                     )
                 }
             }
@@ -382,7 +496,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             )
             // Restore persisted BLE battery/status onto Xiaomi Door Lock cards if cloud didn't report battery yet
             val enrichedDevices = snap.devices.map { dev ->
-                if (dev.category == DeviceCategory.DOOR_LOCK) {
+                val withLock = if (dev.category == DeviceCategory.DOOR_LOCK) {
                     val savedBatt = prefs.getCachedLockBattery(dev.uid)
                     val savedStatus = prefs.getCachedLockStatus(dev.uid)
                     val effectiveBatt = dev.battery ?: savedBatt
@@ -394,6 +508,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                         statusText = if (!savedStatus.isNullOrBlank() && !dev.isOnline) savedStatus else dev.statusText
                     )
                 } else dev
+                applyPendingMutations(withLock)
             }
             _state.update { current ->
                 val updatedDetail = current.activeDeviceDetail?.let { active ->
@@ -862,13 +977,22 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         val updatedModes = device.modeCapabilities.map { cap ->
             if (cap.instance == instance) cap.copy(currentValue = value) else cap
         }
+        val nextIsOn = if (device.category == DeviceCategory.CLIMATE_AC && device.isOn == false) true else device.isOn
+        val nextStatusText = if (device.category == DeviceCategory.CLIMATE_AC && instance == "thermostat") {
+            val tempPart = device.targetTemperature?.let { " • Цель ${it.toInt()}°C" }.orEmpty()
+            "$label$tempPart"
+        } else device.statusText
+        recordPendingMode(
+            uid = device.uid,
+            instance = instance,
+            value = value,
+            isOn = if (device.category == DeviceCategory.CLIMATE_AC && device.isOn == false) true else null,
+            statusText = if (device.category == DeviceCategory.CLIMATE_AC && instance == "thermostat") nextStatusText else null
+        )
         val updatedDev = device.copy(
             modeCapabilities = updatedModes,
-            isOn = if (device.category == DeviceCategory.CLIMATE_AC && device.isOn == false) true else device.isOn,
-            statusText = if (device.category == DeviceCategory.CLIMATE_AC && instance == "thermostat") {
-                val tempPart = device.targetTemperature?.let { " • Цель ${it.toInt()}°C" }.orEmpty()
-                "$label$tempPart"
-            } else device.statusText
+            isOn = nextIsOn,
+            statusText = nextStatusText
         )
         _state.update { st ->
             st.copy(
@@ -881,6 +1005,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             res.fold(
                 onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
                 onFailure = { err ->
+                    clearPendingField(device.uid, modeInstance = instance)
                     _state.update { st ->
                         st.copy(
                             devices = st.devices.map { if (it.uid == device.uid) device else it },
@@ -901,6 +1026,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         label: String
     ) {
         if (!relative) {
+            recordPendingRange(device.uid, instance, value)
             val updatedRanges = device.rangeCapabilities.map { cap ->
                 if (cap.instance == instance) cap.copy(currentValue = value) else cap
             }
@@ -916,7 +1042,10 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             val res = repo.setDeviceRange(device, instance, value, relative, label, readYandexWebCookies())
             res.fold(
                 onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
-                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") } }
+                onFailure = { err ->
+                    if (!relative) clearPendingField(device.uid, rangeInstance = instance)
+                    _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") }
+                }
             )
         }
     }
@@ -927,6 +1056,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         nextValue: Boolean,
         label: String
     ) {
+        recordPendingToggle(device.uid, instance, nextValue)
         val updatedToggles = device.toggleCapabilities.map { cap ->
             if (cap.instance == instance && cap.retrievable) cap.copy(currentValue = nextValue) else cap
         }
@@ -941,7 +1071,10 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             val res = repo.setDeviceToggle(device, instance, nextValue, label, readYandexWebCookies())
             res.fold(
                 onSuccess = { msg -> _state.update { it.copy(toastMessage = msg) } },
-                onFailure = { err -> _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") } }
+                onFailure = { err ->
+                    clearPendingField(device.uid, toggleInstance = instance)
+                    _state.update { it.copy(toastMessage = err.message ?: "Ошибка команды") }
+                }
             )
         }
     }
@@ -2154,6 +2287,198 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 }
             )
         }
+    }
+
+    // --- Google Home Discovery & Management ---
+    fun scanGoogleHomeDevices() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningGoogleHome = true, discoveredGoogleHome = emptyList()) }
+            val found = repo.googleHome.discoverLocalDevices(app)
+            _state.update {
+                it.copy(
+                    isScanningGoogleHome = false,
+                    discoveredGoogleHome = found,
+                    toastMessage = if (found.isEmpty()) {
+                        "В локальной сети не найдено устройств Google Home / Cast"
+                    } else {
+                        "Найдено Google Home: ${found.size}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun addGoogleHomeDevice(discovered: DiscoveredGoogleHomeDevice, room: String = "Гостиная") {
+        viewModelScope.launch {
+            val current = prefs.getGoogleHomeDevices().toMutableList()
+            val id = "cast_${discovered.ip.replace('.', '_')}"
+            val cfg = GoogleHomeDeviceConfig(
+                id = id,
+                name = discovered.name,
+                home = HomeLocation.DEFAULT,
+                room = room.trim().ifBlank { "Гостиная" },
+                localIp = discovered.ip,
+                port = discovered.port,
+                modelName = discovered.modelName,
+                category = discovered.category
+            )
+            current.removeAll { it.id == id || (it.localIp.isNotBlank() && it.localIp == discovered.ip) }
+            current.add(cfg)
+            prefs.saveGoogleHomeDevices(current)
+            _state.update {
+                it.copy(
+                    googleHomeDevices = current,
+                    toastMessage = "Добавлено из Google Home: ${discovered.name}"
+                )
+            }
+            syncAll()
+        }
+    }
+
+    fun addGoogleHomeManual(name: String, ip: String, room: String, category: DeviceCategory) {
+        val cleanName = name.trim()
+        val cleanIp = ip.trim()
+        if (cleanName.isBlank() && cleanIp.isBlank()) {
+            _state.update { it.copy(toastMessage = "Укажите название или IP устройства Google Home") }
+            return
+        }
+        viewModelScope.launch {
+            val probed = if (cleanIp.isNotBlank()) repo.googleHome.probeCastDevice(cleanIp) else null
+            val finalName = cleanName.ifBlank { probed?.name ?: "Google Home ($cleanIp)" }
+            val id = "gh_${System.currentTimeMillis()}"
+            val current = prefs.getGoogleHomeDevices().toMutableList()
+            current.add(
+                GoogleHomeDeviceConfig(
+                    id = id,
+                    name = finalName,
+                    home = HomeLocation.DEFAULT,
+                    room = room.trim().ifBlank { "Гостиная" },
+                    localIp = cleanIp,
+                    port = probed?.port ?: 8008,
+                    modelName = probed?.modelName ?: "Google Home",
+                    category = category
+                )
+            )
+            prefs.saveGoogleHomeDevices(current)
+            _state.update {
+                it.copy(
+                    googleHomeDevices = current,
+                    toastMessage = "Устройство Google Home добавлено: $finalName"
+                )
+            }
+            syncAll()
+        }
+    }
+
+    fun removeGoogleHomeDevice(id: String) {
+        val updated = prefs.getGoogleHomeDevices().filterNot { it.id == id }
+        prefs.saveGoogleHomeDevices(updated)
+        _state.update { it.copy(googleHomeDevices = updated, toastMessage = "Устройство Google Home удалено") }
+        syncAll()
+    }
+
+    fun saveGoogleSdmCredentials(projectId: String, accessToken: String) {
+        prefs.googleSdmProjectId = projectId.trim()
+        prefs.googleSdmAccessToken = accessToken.trim()
+        _state.update { it.copy(toastMessage = "Google SDM Cloud сохранён") }
+        syncAll()
+    }
+
+    // --- Honor & Honor Choice Discovery & Management ---
+    fun scanHonorDevices() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningHonor = true, discoveredHonor = emptyList()) }
+            val found = repo.honorChoice.discoverDevices(app)
+            _state.update {
+                it.copy(
+                    isScanningHonor = false,
+                    discoveredHonor = found,
+                    toastMessage = if (found.isEmpty()) {
+                        "Рядом не найдено устройств Honor / Honor Choice (LAN + BLE)"
+                    } else {
+                        "Найдено Honor / Choice: ${found.size}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun addHonorDevice(discovered: DiscoveredHonorDevice, room: String = "Гостиная") {
+        val current = prefs.getHonorDevices().toMutableList()
+        val cfg = HonorDeviceConfig(
+            id = discovered.id,
+            name = discovered.name,
+            home = HomeLocation.DEFAULT,
+            room = room.trim().ifBlank { "Гостиная" },
+            brandLine = discovered.brandLine,
+            category = discovered.category,
+            localIp = discovered.localIp,
+            bleAddress = discovered.bleAddress,
+            modelName = discovered.modelName,
+            protocol = discovered.protocol
+        )
+        current.removeAll { it.id == discovered.id }
+        current.add(cfg)
+        prefs.saveHonorDevices(current)
+        _state.update {
+            it.copy(
+                honorDevices = current,
+                toastMessage = "Добавлено ${discovered.brandLine}: ${discovered.name}"
+            )
+        }
+        syncAll()
+    }
+
+    fun addHonorManual(
+        name: String,
+        brandLine: String,
+        category: DeviceCategory,
+        ip: String,
+        bleAddress: String,
+        room: String
+    ) {
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            _state.update { it.copy(toastMessage = "Введите название устройства Honor") }
+            return
+        }
+        val cleanIp = ip.trim()
+        val cleanBle = bleAddress.trim()
+        val proto = when {
+            cleanIp.isNotBlank() -> "Wi-Fi / HiLink"
+            cleanBle.isNotBlank() -> "Bluetooth LE"
+            else -> "Honor AI Space"
+        }
+        val current = prefs.getHonorDevices().toMutableList()
+        current.add(
+            HonorDeviceConfig(
+                id = "honor_${System.currentTimeMillis()}",
+                name = cleanName,
+                home = HomeLocation.DEFAULT,
+                room = room.trim().ifBlank { "Гостиная" },
+                brandLine = brandLine,
+                category = category,
+                localIp = cleanIp,
+                bleAddress = cleanBle,
+                modelName = brandLine,
+                protocol = proto
+            )
+        )
+        prefs.saveHonorDevices(current)
+        _state.update {
+            it.copy(
+                honorDevices = current,
+                toastMessage = "Добавлено $brandLine: $cleanName"
+            )
+        }
+        syncAll()
+    }
+
+    fun removeHonorDevice(id: String) {
+        val updated = prefs.getHonorDevices().filterNot { it.id == id }
+        prefs.saveHonorDevices(updated)
+        _state.update { it.copy(honorDevices = updated, toastMessage = "Устройство Honor удалено") }
+        syncAll()
     }
 
     companion object {

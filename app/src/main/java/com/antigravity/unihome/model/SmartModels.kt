@@ -15,6 +15,8 @@ enum class Ecosystem(
     TDSEE("TDSEE (Tenda)", "TDSEE", "com.tenda.security", 0xFF06B6D4),
     MIDEA("SmartHome (Midea)", "Midea", "com.midea.ai.overseas", 0xFF3B82F6),
     SAURES("SAURES (Счётчики)", "SAURES", "ru.saures.app", 0xFF0EA5E9),
+    GOOGLE_HOME("Google Home", "Google", "com.google.android.apps.chromecast.app", 0xFF4285F4),
+    HONOR_CHOICE("Honor / Honor Choice", "Honor", "com.hihonor.magichome", 0xFF00A8E8),
     LOCAL_ONVIF("RTSP / ONVIF", "ONVIF", "", 0xFF10B981)
 }
 
@@ -323,4 +325,31 @@ data class ConnectorStatus(
     val deviceCount: Int = 0,
     val message: String = "Не подключено",
     val lastSyncTime: Long = 0L
+)
+
+@Serializable
+data class GoogleHomeDeviceConfig(
+    val id: String,
+    val name: String,
+    val home: HomeLocation = HomeLocation.DEFAULT,
+    val room: String = "Гостиная",
+    val localIp: String = "",
+    val port: Int = 8008,
+    val modelName: String = "Google Cast",
+    val category: DeviceCategory = DeviceCategory.SPEAKER,
+    val sdmDeviceName: String = ""
+)
+
+@Serializable
+data class HonorDeviceConfig(
+    val id: String,
+    val name: String,
+    val home: HomeLocation = HomeLocation.DEFAULT,
+    val room: String = "Гостиная",
+    val brandLine: String = "Honor Choice", // "Honor" or "Honor Choice"
+    val category: DeviceCategory = DeviceCategory.OTHER,
+    val localIp: String = "",
+    val bleAddress: String = "",
+    val modelName: String = "",
+    val protocol: String = "Wi-Fi / HiLink" // "Wi-Fi / HiLink", "BLE", "Matter"
 )

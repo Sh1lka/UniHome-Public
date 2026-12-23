@@ -22,7 +22,9 @@ class UnifiedHomeRepository(
     val tuyaSharing: TuyaSharingConnector = TuyaSharingConnector(),
     val saures: SauresCloudConnector = SauresCloudConnector(),
     val glagol: YandexGlagolClient = YandexGlagolClient(null),
-    val ugoos: UgoosLanConnector = UgoosLanConnector()
+    val ugoos: UgoosLanConnector = UgoosLanConnector(),
+    val googleHome: GoogleHomeConnector = GoogleHomeConnector(),
+    val honorChoice: HonorChoiceConnector = HonorChoiceConnector()
 ) {
     @Volatile private var cachedXiaomiDevices: List<UnifiedDevice>? = null
     @Volatile private var cachedXiaomiStatus: ConnectorStatus? = null
@@ -351,6 +353,54 @@ class UnifiedHomeRepository(
             }
         }
 
+        val googleHomeJob = async {
+            val saved = prefs.getGoogleHomeDevices()
+            val sdmProject = prefs.googleSdmProjectId
+            val sdmToken = prefs.googleSdmAccessToken
+            if (saved.isEmpty() && (sdmProject.isBlank() || sdmToken.isBlank())) {
+                statuses[Ecosystem.GOOGLE_HOME] = ConnectorStatus(
+                    Ecosystem.GOOGLE_HOME, false, false, 0,
+                    "Нажмите «Найти устройства» (LAN / SDM)"
+                )
+                emptyList()
+            } else {
+                googleHome.buildUnifiedDevices(saved, sdmProject, sdmToken).fold(
+                    onSuccess = { list ->
+                        statuses[Ecosystem.GOOGLE_HOME] = ConnectorStatus(
+                            Ecosystem.GOOGLE_HOME, true, true, list.size,
+                            "Подключено (${list.size} устр.)", System.currentTimeMillis()
+                        )
+                        list
+                    },
+                    onFailure = { e ->
+                        statuses[Ecosystem.GOOGLE_HOME] = ConnectorStatus(
+                            Ecosystem.GOOGLE_HOME, true, false, 0,
+                            "Ошибка: ${e.message?.take(100)}"
+                        )
+                        emptyList()
+                    }
+                )
+            }
+        }
+
+        val honorJob = async {
+            val saved = prefs.getHonorDevices()
+            if (saved.isEmpty()) {
+                statuses[Ecosystem.HONOR_CHOICE] = ConnectorStatus(
+                    Ecosystem.HONOR_CHOICE, false, false, 0,
+                    "Нажмите «Найти Honor / Choice» (LAN + BLE)"
+                )
+                emptyList()
+            } else {
+                val list = honorChoice.buildUnifiedDevices(saved)
+                statuses[Ecosystem.HONOR_CHOICE] = ConnectorStatus(
+                    Ecosystem.HONOR_CHOICE, true, true, list.size,
+                    "Подключено (${list.size} устр.)", System.currentTimeMillis()
+                )
+                list
+            }
+        }
+
         val yandexRes = yandexJob.await()
         // Launch Yandex Glagol local WebSocket speaker probe immediately in parallel with Xiaomi/Tuya/Midea/SAURES
         val glagolJob = async {
@@ -384,6 +434,8 @@ class UnifiedHomeRepository(
         val xiaomiRes = xiaomiJob.await()
         val mideaRes = mideaJob.await()
         val sauresRes = sauresJob.await()
+        val googleHomeRes = googleHomeJob.await()
+        val honorRes = honorJob.await()
         val liveSpeakerStates = glagolJob.await()
         val quasarIrCaps = quasarIrJob.await()
 
@@ -473,6 +525,8 @@ class UnifiedHomeRepository(
         }
         mideaRes?.let { liveDevices.addAll(it) }
         sauresRes?.let { liveDevices.addAll(it) }
+        if (googleHomeRes.isNotEmpty()) liveDevices.addAll(googleHomeRes)
+        if (honorRes.isNotEmpty()) liveDevices.addAll(honorRes)
 
         // Apply Yandex Glagol local WebSocket live playback state & Quasar IR capabilities
         val enrichedLiveDevices = liveDevices.map { dev ->

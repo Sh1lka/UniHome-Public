@@ -61,6 +61,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.antigravity.unihome.model.ConnectorStatus
+import com.antigravity.unihome.model.DeviceCategory
 import com.antigravity.unihome.model.Ecosystem
 import com.antigravity.unihome.ui.UniHomeUiState
 import com.antigravity.unihome.ui.UniHomeViewModel
@@ -99,6 +100,23 @@ fun ConnectionsScreen(
 
     var sauresEmail by remember { mutableStateOf(prefs.sauresEmail) }
     var sauresPass by remember { mutableStateOf(prefs.sauresPassword) }
+
+    // Google Home state
+    var showGoogleManual by remember { mutableStateOf(false) }
+    var ghManualName by remember { mutableStateOf("") }
+    var ghManualIp by remember { mutableStateOf("") }
+    var ghManualRoom by remember { mutableStateOf("Гостиная") }
+    var ghSdmProject by remember { mutableStateOf(prefs.googleSdmProjectId) }
+    var ghSdmToken by remember { mutableStateOf(prefs.googleSdmAccessToken) }
+
+    // Honor / Honor Choice state
+    var showHonorManual by remember { mutableStateOf(false) }
+    var honorManualName by remember { mutableStateOf("") }
+    var honorManualBrand by remember { mutableStateOf("Honor Choice") }
+    var honorManualIp by remember { mutableStateOf("") }
+    var honorManualBle by remember { mutableStateOf("") }
+    var honorManualRoom by remember { mutableStateOf("Гостиная") }
+    var honorManualCategory by remember { mutableStateOf(DeviceCategory.LIGHT) }
 
     var familyPin by remember { mutableStateOf("") }
     var showUpdateAdvanced by remember { mutableStateOf(false) }
@@ -810,6 +828,337 @@ fun ConnectionsScreen(
                             }) {
                                 Text("Выйти", color = AccentCoral, fontSize = 12.sp)
                             }
+                        }
+                    }
+                }
+            }
+
+            // 5b. GOOGLE HOME (LAN CAST / mDNS + SDM CLOUD)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.GOOGLE_HOME,
+                    status = state.statuses[Ecosystem.GOOGLE_HOME],
+                    subtitle = "Поиск колонок Google Nest, Nest Hub, Chromecast и Google TV в локальной Wi-Fi сети, а также опционально Google Home Cloud (SDM)."
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.scanGoogleHomeDevices() },
+                            enabled = !state.isScanningGoogleHome,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(Ecosystem.GOOGLE_HOME.accentHex),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.isScanningGoogleHome) "Поиск в Wi-Fi..." else "Найти Google Home",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.GOOGLE_HOME) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Google Home", tint = Color(Ecosystem.GOOGLE_HOME.accentHex))
+                        }
+                    }
+
+                    if (state.discoveredGoogleHome.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Найденные устройства Google Home:", color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            state.discoveredGoogleHome.forEach { dev ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = SurfaceElevated,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(dev.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("${dev.modelName} • ${dev.ip}", color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = { viewModel.addGoogleHomeDevice(dev) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                                        ) {
+                                            Text("Добавить", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.googleHomeDevices.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Добавленные устройства (${state.googleHomeDevices.size}):", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            state.googleHomeDevices.forEach { cfg ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("• ${cfg.name} (${cfg.localIp.ifBlank { cfg.room }})", color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { viewModel.removeGoogleHomeDevice(cfg.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Удалить", tint = AccentCoral, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = { showGoogleManual = !showGoogleManual },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            if (showGoogleManual) "Скрыть ручное добавление и SDM Cloud ▲" else "Добавить по IP / Google SDM Cloud ▼",
+                            color = AccentCyan,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    if (showGoogleManual) {
+                        OutlinedTextField(
+                            value = ghManualName,
+                            onValueChange = { ghManualName = it },
+                            label = { Text("Название (например, Nest Mini)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = ghManualIp,
+                                onValueChange = { ghManualIp = it },
+                                label = { Text("IP-адрес") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = ghManualRoom,
+                                onValueChange = { ghManualRoom = it },
+                                label = { Text("Комната") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.addGoogleHomeManual(ghManualName, ghManualIp, ghManualRoom, DeviceCategory.SPEAKER)
+                                ghManualName = ""
+                                ghManualIp = ""
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Добавить устройство Google Home")
+                        }
+                        HorizontalDivider(color = BorderSubtle, modifier = Modifier.padding(vertical = 4.dp))
+                        OutlinedTextField(
+                            value = ghSdmProject,
+                            onValueChange = { ghSdmProject = it },
+                            label = { Text("Google SDM Project ID (опционально)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = ghSdmToken,
+                            onValueChange = { ghSdmToken = it },
+                            label = { Text("Google OAuth2 Access Token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            onClick = { viewModel.saveGoogleSdmCredentials(ghSdmProject, ghSdmToken) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Сохранить Google SDM Cloud")
+                        }
+                    }
+                }
+            }
+
+            // 5c. HONOR & HONOR CHOICE (Wi-Fi / HiLink / Matter + BLE)
+            item {
+                EcosystemCard(
+                    ecosystem = Ecosystem.HONOR_CHOICE,
+                    status = state.statuses[Ecosystem.HONOR_CHOICE],
+                    subtitle = "Поиск и добавление устройств Honor и Honor Choice (лампы, очистители, пылесосы, датчики, роутеры) по Wi-Fi (HiLink/Matter) и Bluetooth LE."
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { viewModel.scanHonorDevices() },
+                            enabled = !state.isScanningHonor,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(Ecosystem.HONOR_CHOICE.accentHex),
+                                contentColor = Color(0xFF04131E)
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.isScanningHonor) "Поиск Honor..." else "Найти Honor / Choice",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        IconButton(onClick = { NativeAppLauncher.openEcosystemApp(context, Ecosystem.HONOR_CHOICE) }) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Открыть Honor AI Space", tint = Color(Ecosystem.HONOR_CHOICE.accentHex))
+                        }
+                    }
+
+                    if (state.discoveredHonor.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Найденные устройства Honor / Honor Choice:", color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            state.discoveredHonor.forEach { dev ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = SurfaceElevated,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("${dev.name} (${dev.brandLine})", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            val meta = buildString {
+                                                append(dev.protocol)
+                                                if (dev.localIp.isNotBlank()) append(" • ${dev.localIp}")
+                                                else if (dev.bleAddress.isNotBlank()) append(" • ${dev.bleAddress}")
+                                                dev.rssi?.let { append(" (${it} dBm)") }
+                                            }
+                                            Text(meta, color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = { viewModel.addHonorDevice(dev) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                                        ) {
+                                            Text("Добавить", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.honorDevices.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Добавленные устройства (${state.honorDevices.size}):", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            state.honorDevices.forEach { cfg ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("• ${cfg.name} (${cfg.brandLine} • ${cfg.room})", color = TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { viewModel.removeHonorDevice(cfg.id) }, modifier = Modifier.size(28.dp)) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Удалить", tint = AccentCoral, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    TextButton(
+                        onClick = { showHonorManual = !showHonorManual },
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Text(
+                            if (showHonorManual) "Скрыть ручное добавление ▲" else "Добавить Honor / Honor Choice вручную ▼",
+                            color = AccentCyan,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    if (showHonorManual) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = honorManualBrand == "Honor Choice",
+                                onClick = { honorManualBrand = "Honor Choice" },
+                                label = { Text("Honor Choice", fontSize = 12.sp) }
+                            )
+                            FilterChip(
+                                selected = honorManualBrand == "Honor",
+                                onClick = { honorManualBrand = "Honor" },
+                                label = { Text("Honor", fontSize = 12.sp) }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = honorManualName,
+                            onValueChange = { honorManualName = it },
+                            label = { Text("Название (например, Лампа Honor Choice)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = honorManualIp,
+                                onValueChange = { honorManualIp = it },
+                                label = { Text("IP (если Wi-Fi)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = honorManualBle,
+                                onValueChange = { honorManualBle = it },
+                                label = { Text("MAC (если BLE)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        OutlinedTextField(
+                            value = honorManualRoom,
+                            onValueChange = { honorManualRoom = it },
+                            label = { Text("Комната") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val cats = listOf(
+                                DeviceCategory.LIGHT,
+                                DeviceCategory.CLIMATE_AC,
+                                DeviceCategory.VACUUM,
+                                DeviceCategory.SOCKET,
+                                DeviceCategory.SENSOR,
+                                DeviceCategory.HUB,
+                                DeviceCategory.OTHER
+                            )
+                            items(cats) { cat ->
+                                FilterChip(
+                                    selected = honorManualCategory == cat,
+                                    onClick = { honorManualCategory = cat },
+                                    label = { Text(cat.label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                viewModel.addHonorManual(
+                                    name = honorManualName,
+                                    brandLine = honorManualBrand,
+                                    category = honorManualCategory,
+                                    ip = honorManualIp,
+                                    bleAddress = honorManualBle,
+                                    room = honorManualRoom
+                                )
+                                honorManualName = ""
+                                honorManualIp = ""
+                                honorManualBle = ""
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Добавить $honorManualBrand")
                         }
                     }
                 }
