@@ -1517,9 +1517,8 @@ private fun CameraConfigDialog(
                     val ipHint = initial.localIp.ifBlank { "192.168.1.100" }
                     AssistChip(
                         onClick = {
-                            user = "thingino"
-                            if (pass.isBlank()) pass = "thingino"
-                            rtspUrl = "rtsp://$user:$pass@$ipHint:554/ch0"
+                            user = "root"
+                            rtspUrl = "rtsp://$user:${pass.ifBlank { "PASSWORD" }}@$ipHint:554/ch0"
                             if (onvifUrl.isBlank()) onvifUrl = "http://$ipHint:80/onvif/device_service"
                             ptz = true
                         },

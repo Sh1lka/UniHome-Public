@@ -225,11 +225,17 @@ class HomeAssistantConnector {
 
             if (matchedIdx >= 0) {
                 val (parentEid, parentDev) = mergedParents[matchedIdx]
+                val safeTemp = sensorDev.temperature?.takeIf { t ->
+                    val isSwitchOrLight = parentDev.category in setOf(
+                        DeviceCategory.SWITCH, DeviceCategory.SOCKET, DeviceCategory.LIGHT, DeviceCategory.BREAKER
+                    )
+                    !isSwitchOrLight || t in -40.0..50.0
+                }
                 mergedParents[matchedIdx] = parentEid to parentDev.copy(
                     powerWatts = parentDev.powerWatts ?: sensorDev.powerWatts,
                     voltageVolts = parentDev.voltageVolts ?: sensorDev.voltageVolts,
                     currentAmps = parentDev.currentAmps ?: sensorDev.currentAmps,
-                    temperature = parentDev.temperature ?: sensorDev.temperature,
+                    temperature = parentDev.temperature ?: safeTemp,
                     humidity = parentDev.humidity ?: sensorDev.humidity,
                     battery = parentDev.battery ?: sensorDev.battery
                 )
@@ -398,7 +404,7 @@ class HomeAssistantConnector {
         )
         if (domain !in supportedDomains) return null
 
-        // For sensors, only keep useful smart-home telemetry (skip noisy system/uptime/sun sensors)
+        // For sensors, only keep useful smart-home telemetry (skip noisy system/uptime/sun/chip-temp sensors)
         if (domain == "sensor" || domain == "binary_sensor") {
             val devClass = attrs.optString("device_class", "").lowercase()
             val allowedClasses = setOf(
@@ -406,6 +412,19 @@ class HomeAssistantConnector {
                 "battery", "door", "window", "motion", "moisture", "smoke", "gas", "co2", "pm25"
             )
             if (devClass !in allowedClasses) return null
+            if (devClass == "temperature") {
+                val eidLower = entityId.lowercase()
+                val fnLower = attrs.optString("friendly_name", "").lowercase()
+                val isInternalChipTemp = eidLower.contains("device_temperature") ||
+                    eidLower.contains("chip_temp") ||
+                    eidLower.contains("cpu_temp") ||
+                    eidLower.contains("processor_temp") ||
+                    eidLower.contains("internal_temp") ||
+                    eidLower.contains("board_temp") ||
+                    fnLower.contains("температура устройства") ||
+                    fnLower.contains("температура чипа")
+                if (isInternalChipTemp) return null
+            }
         }
 
         val friendlyName = attrs.optString("friendly_name", "").trim()
