@@ -1637,11 +1637,12 @@ private fun ExpressiveDeviceCard(
                             ) {
                                 Icon(
                                     when {
+                                        device.category == DeviceCategory.TV -> Icons.Rounded.SettingsRemote
                                         batt < 20 -> Icons.Rounded.BatteryAlert
                                         batt < 50 -> Icons.Rounded.Battery3Bar
                                         else -> Icons.Rounded.BatteryFull
                                     },
-                                    contentDescription = "Заряд пылесоса",
+                                    contentDescription = if (device.category == DeviceCategory.TV) "Заряд пульта ДУ" else "Заряд пылесоса",
                                     tint = battColor,
                                     modifier = Modifier.size(12.dp)
                                 )
