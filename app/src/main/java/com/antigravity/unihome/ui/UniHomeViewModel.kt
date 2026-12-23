@@ -400,23 +400,38 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun refreshDoorLockHistory(device: UnifiedDevice) {
+    fun refreshDoorLockHistory(device: UnifiedDevice, manual: Boolean = false) {
         if (device.category != DeviceCategory.DOOR_LOCK) return
+        val prevLatestTs = device.recentLockEntries.firstOrNull()?.timestampSec ?: 0L
         viewModelScope.launch {
             _state.update { it.copy(isRefreshingLockHistory = true) }
             val res = repo.refreshDoorLockFromCloud(device)
             res.fold(
                 onSuccess = { updated ->
+                    val newLatestTs = updated.recentLockEntries.firstOrNull()?.timestampSec ?: 0L
+                    val msg = if (!manual) {
+                        null
+                    } else if (newLatestTs > prevLatestTs) {
+                        "Журнал замка обновлён"
+                    } else {
+                        "Новых событий в Mi Cloud нет (откройте Mi Home рядом с замком для выгрузки по Bluetooth)"
+                    }
                     _state.update { st ->
                         st.copy(
                             isRefreshingLockHistory = false,
                             devices = st.devices.map { if (it.uid == updated.uid) updated else it },
-                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == updated.uid) updated else st.activeDeviceDetail
+                            activeDeviceDetail = if (st.activeDeviceDetail?.uid == updated.uid) updated else st.activeDeviceDetail,
+                            toastMessage = msg ?: st.toastMessage
                         )
                     }
                 },
-                onFailure = {
-                    _state.update { it.copy(isRefreshingLockHistory = false) }
+                onFailure = { err ->
+                    _state.update { st ->
+                        st.copy(
+                            isRefreshingLockHistory = false,
+                            toastMessage = if (manual) "Ошибка обновления замка: ${err.message ?: "нет связи с Mi Cloud"}" else st.toastMessage
+                        )
+                    }
                 }
             )
         }

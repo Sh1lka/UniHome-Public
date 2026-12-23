@@ -1085,7 +1085,7 @@ fun DashboardScreen(
                     viewModel.moveDevice(detailDevice, newHome, newRoom)
                 },
                 onSyncLockBle = { viewModel.refreshXiaomiLocksViaBle(silent = false) },
-                onRefreshLockHistory = { viewModel.refreshDoorLockHistory(detailDevice) },
+                onRefreshLockHistory = { viewModel.refreshDoorLockHistory(detailDevice, manual = true) },
                 onSpeakerStop = { viewModel.stopSpeakerPlayback(detailDevice) },
                 onSpeakerMediaAction = { act -> viewModel.controlSpeakerMedia(detailDevice, act) },
                 onSpeakerSetVolume = { lvl -> viewModel.setSpeakerVolume(detailDevice, lvl) },

@@ -645,6 +645,10 @@ class XiaomiCloudConnector {
                 data = """{"did":"$did","key":"2.1020","type":"event","time_start":${nowSec - 30L * 86400L},"time_end":${nowSec + 60},"limit":40}"""
             )
             val evArr = evResp["result"]?.jsonArray
+            Log.i(
+                "UniHomeLock",
+                "get_user_device_data($server, 2.1020) count=${evArr?.size ?: 0} newestTs=${evArr?.firstOrNull()?.jsonObject?.get("time")?.jsonPrimitive?.longOrNull}"
+            )
             if (evArr != null && evArr.isNotEmpty()) {
                 val keyNames = fetchLockKeyIdNames(session, server, did)
                 recentEntries = XiaomiLockHistoryParser.parseRecentLockEntries(evArr, keyNames, maxEntries = 3)
