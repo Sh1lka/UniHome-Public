@@ -23,6 +23,7 @@ class UnifiedHomeRepository(
     val saures: SauresCloudConnector = SauresCloudConnector(),
     val glagol: YandexGlagolClient = YandexGlagolClient(null),
     val ugoos: UgoosLanConnector = UgoosLanConnector(),
+    val eirc: EircSpbConnector = EircSpbConnector(),
     val googleHome: GoogleHomeConnector = GoogleHomeConnector(),
     val honorChoice: HonorChoiceConnector = HonorChoiceConnector()
 ) {
@@ -43,6 +44,86 @@ class UnifiedHomeRepository(
     fun clearSauresCache() {
         cachedSauresDevices = null
         cachedSauresStatus = null
+    }
+
+    suspend fun submitSauresToEircNow(
+        overrideReadings: SauresTariffReadings? = null
+    ): Result<String> {
+        val accountNum = prefs.eircAccountNumber.trim()
+        if (accountNum.isBlank()) {
+            val err = IllegalStateException("Укажите лицевой счёт ЕИРЦ СПб в разделе «Связи»")
+            prefs.eircLastSubmitError = err.message.orEmpty()
+            return Result.failure(err)
+        }
+        var authToken = prefs.eircAuthToken.trim()
+        if (prefs.eircLogin.isNotBlank() && prefs.eircPassword.isNotBlank() && prefs.eircVerifiedToken.isNotBlank()) {
+            when (val r = eirc.login(prefs.eircLogin, prefs.eircPassword, prefs.eircLoginType, prefs.eircVerifiedToken)) {
+                is EircLoginResult.Success -> {
+                    authToken = r.tokens.auth
+                    prefs.eircAuthToken = r.tokens.auth
+                    if (r.tokens.verified.isNotBlank()) prefs.eircVerifiedToken = r.tokens.verified
+                }
+                is EircLoginResult.TwoFactorRequired -> {
+                    val err = IllegalStateException("ЕИРЦ СПб запросил повторное 2FA подтверждение в «Связи»")
+                    prefs.eircLastSubmitError = err.message.orEmpty()
+                    return Result.failure(err)
+                }
+                is EircLoginResult.Error -> {
+                    if (authToken.isBlank()) {
+                        prefs.eircLastSubmitError = r.message
+                        return Result.failure(IllegalStateException(r.message))
+                    }
+                }
+            }
+        }
+        if (authToken.isBlank()) {
+            val err = IllegalStateException("Войдите в ЛК ЕИРЦ СПб в разделе «Связи»")
+            prefs.eircLastSubmitError = err.message.orEmpty()
+            return Result.failure(err)
+        }
+
+        val readings = overrideReadings ?: run {
+            if (prefs.sauresEmail.isBlank() || prefs.sauresPassword.isBlank()) {
+                val err = IllegalStateException("Подключите SAURES во вкладке «Связи»")
+                prefs.eircLastSubmitError = err.message.orEmpty()
+                return Result.failure(err)
+            }
+            val sauresRes = saures.fetchDevices(
+                email = prefs.sauresEmail,
+                password = prefs.sauresPassword,
+                cachedSid = prefs.sauresSid,
+                onSidUpdated = { sid -> prefs.sauresSid = sid }
+            )
+            val devs = sauresRes.getOrElse {
+                prefs.eircLastSubmitError = "SAURES: ${it.message}"
+                return Result.failure(it)
+            }
+            val meterDev = devs.firstOrNull { d ->
+                d.name.contains("Электричество", ignoreCase = true) ||
+                    EircSpbParser.parseSauresTariffsFromStatus(d.statusText) != null
+            } ?: devs.firstOrNull()
+            val parsed = meterDev?.let { EircSpbParser.parseSauresTariffsFromStatus(it.statusText) }
+            if (parsed == null) {
+                val err = IllegalStateException("Не найдены показания Т1/Т2 в SAURES")
+                prefs.eircLastSubmitError = err.message.orEmpty()
+                return Result.failure(err)
+            }
+            parsed
+        }
+
+        val submitRes = eirc.submitElectricityReadings(authToken, accountNum, readings)
+        return submitRes.fold(
+            onSuccess = { badge ->
+                prefs.eircLastSubmitMonth = EircSpbParser.currentYearMonth()
+                prefs.eircLastSubmitText = badge
+                prefs.eircLastSubmitError = ""
+                Result.success(badge)
+            },
+            onFailure = { err ->
+                prefs.eircLastSubmitError = err.message ?: "Ошибка передачи в ЕИРЦ СПб"
+                Result.failure(err)
+            }
+        )
     }
     /**
      * Converts manually added local RTSP/ONVIF cameras into UnifiedDevice cards

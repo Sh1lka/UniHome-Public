@@ -442,4 +442,49 @@ class SecurePrefs(context: Context) {
     fun saveHonorDevices(list: List<HonorDeviceConfig>) {
         prefs.edit().putString("honor_devices_json", json.encodeToString(list)).apply()
     }
+
+    // --- ЕИРЦ СПб (ikus.pesc.ru) Monthly Auto-Submit of SAURES T1/T2 Readings ---
+    var eircLogin: String
+        get() = prefs.getString("eirc_login", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_login", v.trim()).apply()
+
+    var eircPassword: String
+        get() = prefs.getString("eirc_password", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_password", v).apply()
+
+    var eircLoginType: String
+        get() = prefs.getString("eirc_login_type", "PHONE").orEmpty().ifBlank { "PHONE" }
+        set(v) = prefs.edit().putString("eirc_login_type", v.trim().uppercase()).apply()
+
+    var eircAuthToken: String
+        get() = prefs.getString("eirc_auth_token", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_auth_token", v.trim()).apply()
+
+    var eircVerifiedToken: String
+        get() = prefs.getString("eirc_verified_token", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_verified_token", v.trim()).apply()
+
+    var eircAccountNumber: String
+        get() = prefs.getString("eirc_account_number", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_account_number", v.trim()).apply()
+
+    var eircAutoSubmitEnabled: Boolean
+        get() = prefs.getBoolean("eirc_auto_submit_enabled", false)
+        set(v) = prefs.edit().putBoolean("eirc_auto_submit_enabled", v).apply()
+
+    var eircSubmitDay: Int
+        get() = prefs.getInt("eirc_submit_day", 24).coerceIn(1, 25)
+        set(v) = prefs.edit().putInt("eirc_submit_day", v.coerceIn(1, 25)).apply()
+
+    var eircLastSubmitMonth: String
+        get() = prefs.getString("eirc_last_submit_month", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_last_submit_month", v.trim()).apply()
+
+    var eircLastSubmitText: String
+        get() = prefs.getString("eirc_last_submit_text", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_last_submit_text", v.trim()).apply()
+
+    var eircLastSubmitError: String
+        get() = prefs.getString("eirc_last_submit_error", "").orEmpty()
+        set(v) = prefs.edit().putString("eirc_last_submit_error", v.trim()).apply()
 }

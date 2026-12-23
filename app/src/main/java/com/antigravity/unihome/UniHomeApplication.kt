@@ -2,6 +2,7 @@ package com.antigravity.unihome
 
 import android.app.Application
 import com.antigravity.unihome.connectors.*
+import com.antigravity.unihome.data.EircAutoSubmitWorker
 import com.antigravity.unihome.data.SecurePrefs
 import com.antigravity.unihome.data.TelemetryBackgroundWorker
 import com.antigravity.unihome.data.UnifiedHomeRepository
@@ -31,5 +32,6 @@ class UniHomeApplication : Application() {
             glagol = YandexGlagolClient(this)
         )
         TelemetryBackgroundWorker.ensureScheduled(this)
+        EircAutoSubmitWorker.schedule(this)
     }
 }

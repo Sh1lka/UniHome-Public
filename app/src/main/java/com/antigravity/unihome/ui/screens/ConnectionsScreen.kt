@@ -100,6 +100,12 @@ fun ConnectionsScreen(
 
     var sauresEmail by remember { mutableStateOf(prefs.sauresEmail) }
     var sauresPass by remember { mutableStateOf(prefs.sauresPassword) }
+    var eircAccount by remember { mutableStateOf(prefs.eircAccountNumber) }
+    var eircLogin by remember { mutableStateOf(prefs.eircLogin) }
+    var eircPass by remember { mutableStateOf(prefs.eircPassword) }
+    var eircCode by remember { mutableStateOf("") }
+    var eircLoginType by remember { mutableStateOf(prefs.eircLoginType) }
+    var eircAuto by remember { mutableStateOf(prefs.eircAutoSubmitEnabled) }
 
     // Google Home state
     var showGoogleManual by remember { mutableStateOf(false) }
@@ -828,6 +834,114 @@ fun ConnectionsScreen(
                             }) {
                                 Text("Выйти", color = AccentCoral, fontSize = 12.sp)
                             }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = BorderSubtle)
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = "Автопередача Т1/Т2 в ЕИРЦ СПб (ikus.pesc.ru)",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Каждый месяц 24-го числа автоматически передаёт актуальные показания Т1 и Т2 из SAURES в ЛК ЕИРЦ СПб.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    OutlinedTextField(
+                        value = eircAccount,
+                        onValueChange = { eircAccount = it },
+                        label = { Text("Лицевой счёт ЕИРЦ СПб") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = eircLogin,
+                        onValueChange = {
+                            eircLogin = it
+                            eircLoginType = if (it.contains("@")) "EMAIL" else "PHONE"
+                        },
+                        label = { Text("Телефон или Email от ЛК ЕИРЦ СПб") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = eircPass,
+                        onValueChange = { eircPass = it },
+                        label = { Text("Пароль ЛК ЕИРЦ СПб") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Автопередача 24-го числа каждого месяца",
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = eircAuto,
+                            onCheckedChange = {
+                                eircAuto = it
+                                viewModel.saveEircSettings(eircAccount, it)
+                            }
+                        )
+                    }
+                    if (state.pendingEirc2fa != null) {
+                        OutlinedTextField(
+                            value = eircCode,
+                            onValueChange = { eircCode = it },
+                            label = { Text("Код подтверждения (${state.pendingEirc2fa?.confirmationType})") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { viewModel.confirmEirc2fa(eircCode) },
+                            enabled = !state.isSubmittingEirc && eircCode.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04131E))
+                        ) {
+                            Text("Подтвердить код 2FA", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { viewModel.loginEirc(eircLogin, eircPass, eircLoginType, eircAccount) },
+                            enabled = !state.isSubmittingEirc,
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                        ) {
+                            Text(if (state.eircConnected) "Обновить вход ЕИРЦ" else "Войти в ЕИРЦ СПб", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        if (state.eircConnected) {
+                            Button(
+                                onClick = { viewModel.submitSauresToEircNow() },
+                                enabled = !state.isSubmittingEirc,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04131E))
+                            ) {
+                                Text("Передать сейчас", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (state.eircLastSubmitText.isNotBlank()) {
+                        Text("✓ ${state.eircLastSubmitText}", color = AccentEmerald, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (state.eircLastSubmitError.isNotBlank()) {
+                        Text("⚠ ${state.eircLastSubmitError}", color = AccentAmber, fontSize = 11.sp)
+                    }
+                    if (state.eircConnected) {
+                        TextButton(onClick = { viewModel.logoutEirc() }) {
+                            Text("Выйти из ЕИРЦ СПб", color = AccentCoral, fontSize = 12.sp)
                         }
                     }
                 }

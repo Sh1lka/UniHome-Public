@@ -1312,4 +1312,45 @@ class UniHomeCoreTest {
         assertEquals("X5M", parsedGatt.boxModel)
         assertTrue(parsedGatt.isConnected)
     }
+
+    @Test
+    fun eircSpbParser_parsesSauresT1T2MatchesAccountAndBuildsPayload() {
+        val readings = com.antigravity.unihome.connectors.EircSpbParser.parseSauresTariffsFromStatus(
+            "11271.57 кВт·ч • Т1: 8111.14 • Т2: 3160.43"
+        )
+        assertNotNull(readings)
+        assertEquals(8111, readings!!.t1Int)
+        assertEquals(3160, readings.t2Int)
+
+        val accountsJson = """
+            [{"id": 991, "alias": "Квартира", "tenancy": {"register": "70000000001"}, "service": {"providerId": 1}}]
+        """.trimIndent()
+        val accounts = com.antigravity.unihome.connectors.EircSpbParser.parseAccountsJson(accountsJson)
+        val matched = com.antigravity.unihome.connectors.EircSpbParser.findAccountByNumber(accounts, "№ 70000000001")
+        assertNotNull(matched)
+        assertEquals(991, matched!!.id)
+
+        val metersJson = """
+            [{
+              "id": {"registration": "reg_el_1"},
+              "serial": "100000001",
+              "subserviceId": 1,
+              "indications": [
+                {"meterScaleId": 2, "scaleName": "День", "previousReading": 8050},
+                {"meterScaleId": 3, "scaleName": "Ночь", "previousReading": 3100}
+              ]
+            }]
+        """.trimIndent()
+        val meters = com.antigravity.unihome.connectors.EircSpbParser.parseMetersJson(metersJson)
+        val el = com.antigravity.unihome.connectors.EircSpbParser.findElectricityTwoTariffMeter(meters)
+        assertNotNull(el)
+        val payload = com.antigravity.unihome.connectors.EircSpbParser.buildTwoTariffPayload(el!!, readings)
+        assertTrue(payload.isSuccess)
+        val txt = payload.getOrThrow().toString()
+        assertTrue(txt.contains("8111") && txt.contains("3160"))
+
+        val cal24 = java.util.Calendar.getInstance().apply { set(2026, 11, 24, 10, 0) }
+        assertTrue(com.antigravity.unihome.connectors.EircSpbParser.isDueForMonthlySubmit(true, 24, "2026-11", cal24))
+        assertFalse(com.antigravity.unihome.connectors.EircSpbParser.isDueForMonthlySubmit(true, 24, "2026-12", cal24))
+    }
 }

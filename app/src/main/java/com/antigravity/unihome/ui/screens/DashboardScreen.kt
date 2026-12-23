@@ -926,6 +926,7 @@ fun DashboardScreen(
                                                     isBeingDragged = isBeingDragged,
                                                     isDropHovered = isHoveredTarget,
                                                     sleepTimerRemainingSec = timerRemainSec,
+                                                    eircSubmittedBadge = state.eircLastSubmitText.ifBlank { null },
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .onGloballyPositioned { coords ->
@@ -1393,6 +1394,7 @@ private fun ExpressiveDeviceCard(
     isBeingDragged: Boolean,
     isDropHovered: Boolean,
     sleepTimerRemainingSec: Long? = null,
+    eircSubmittedBadge: String? = null,
     modifier: Modifier = Modifier,
     onToggle: () -> Unit,
     onTempStep: (Double) -> Unit,
@@ -1799,16 +1801,23 @@ private fun ExpressiveDeviceCard(
                             }
                             device.temperature != null && device.humidity != null ->
                                 "${"%.1f".format(device.temperature)}°C • ${device.humidity.toInt()}%"
+                            (device.primarySource == Ecosystem.SAURES || device.name.contains("Электричество", ignoreCase = true)) &&
+                                !eircSubmittedBadge.isNullOrBlank() ->
+                                "✓ $eircSubmittedBadge"
                             else -> device.statusText.ifBlank { if (device.isOnline) "Онлайн" else "Не в сети" }
                         },
                         color = when {
                             !device.faultMessage.isNullOrBlank() -> AccentCoral
+                            (device.primarySource == Ecosystem.SAURES || device.name.contains("Электричество", ignoreCase = true)) &&
+                                !eircSubmittedBadge.isNullOrBlank() -> AccentEmerald
                             (device.category == DeviceCategory.HUB || device.category == DeviceCategory.SPEAKER) && device.isOn == true -> AccentAmber
                             device.isOnline -> TextSecondary
                             else -> AccentAmber.copy(alpha = 0.85f)
                         },
                         fontWeight = if (
                             !device.faultMessage.isNullOrBlank() ||
+                            ((device.primarySource == Ecosystem.SAURES || device.name.contains("Электричество", ignoreCase = true)) &&
+                                !eircSubmittedBadge.isNullOrBlank()) ||
                             ((device.category == DeviceCategory.HUB || device.category == DeviceCategory.SPEAKER) && device.isOn == true)
                         ) {
                             FontWeight.Bold

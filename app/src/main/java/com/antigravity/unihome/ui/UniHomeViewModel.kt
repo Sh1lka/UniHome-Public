@@ -10,11 +10,14 @@ import com.antigravity.unihome.connectors.DiscoveredGoogleHomeDevice
 import com.antigravity.unihome.connectors.DiscoveredHonorDevice
 import com.antigravity.unihome.connectors.DiscoveredOnvifCamera
 import com.antigravity.unihome.connectors.DiscoveredUgoosBox
+import com.antigravity.unihome.connectors.EircLoginResult
+import com.antigravity.unihome.connectors.EircTwoFactorChallenge
 import com.antigravity.unihome.connectors.TuyaQrChallenge
 import com.antigravity.unihome.connectors.XiaomiAuthSession
 import com.antigravity.unihome.connectors.XiaomiCameraState
 import com.antigravity.unihome.connectors.XiaomiCameraStreamResult
 import com.antigravity.unihome.data.DeviceMerger
+import com.antigravity.unihome.data.EircAutoSubmitWorker
 import com.antigravity.unihome.data.FamilyProfileManager
 import com.antigravity.unihome.data.PowerChartState
 import com.antigravity.unihome.data.PowerPoint
@@ -98,7 +101,15 @@ data class UniHomeUiState(
     val discoveredHonor: List<DiscoveredHonorDevice> = emptyList(),
     val honorDevices: List<HonorDeviceConfig> = emptyList(),
     // First-launch Onboarding Wizard
-    val onboardingCompleted: Boolean = true
+    val onboardingCompleted: Boolean = true,
+    // ЕИРЦ СПб (ikus.pesc.ru) Monthly Auto-Submit of SAURES T1/T2 Readings
+    val eircAccountNumber: String = "",
+    val eircAutoSubmitEnabled: Boolean = false,
+    val eircConnected: Boolean = false,
+    val eircLastSubmitText: String = "",
+    val eircLastSubmitError: String = "",
+    val isSubmittingEirc: Boolean = false,
+    val pendingEirc2fa: EircTwoFactorChallenge? = null
 )
 
 class UniHomeViewModel(application: Application) : AndroidViewModel(application) {
@@ -229,7 +240,12 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 ugoosRemoteName = prefs.getCachedUgoosRemoteName(),
                 googleHomeDevices = prefs.getGoogleHomeDevices(),
                 honorDevices = prefs.getHonorDevices(),
-                onboardingCompleted = prefs.onboardingCompleted
+                onboardingCompleted = prefs.onboardingCompleted,
+                eircAccountNumber = prefs.eircAccountNumber,
+                eircAutoSubmitEnabled = prefs.eircAutoSubmitEnabled,
+                eircConnected = prefs.eircAuthToken.isNotBlank() || prefs.eircVerifiedToken.isNotBlank(),
+                eircLastSubmitText = prefs.eircLastSubmitText,
+                eircLastSubmitError = prefs.eircLastSubmitError
             )
         }
     )
@@ -1556,6 +1572,145 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
     fun saveYandexToken(token: String) {
         prefs.yandexToken = token
         syncAll()
+    }
+
+    // =========================================================================
+    // ЕИРЦ СПб (ikus.pesc.ru) — AUTO-SUBMIT SAURES T1/T2 ON 24TH OF EACH MONTH
+    // =========================================================================
+
+    fun saveEircSettings(accountNumber: String, autoSubmitEnabled: Boolean) {
+        val cleanAcc = accountNumber.trim()
+        prefs.eircAccountNumber = cleanAcc
+        prefs.eircAutoSubmitEnabled = autoSubmitEnabled
+        _state.update {
+            it.copy(
+                eircAccountNumber = prefs.eircAccountNumber,
+                eircAutoSubmitEnabled = autoSubmitEnabled,
+                toastMessage = if (autoSubmitEnabled) {
+                    "Автопередача в ЕИРЦ СПб включена (24-го числа каждого месяца)"
+                } else {
+                    "Автопередача в ЕИРЦ СПб выключена"
+                }
+            )
+        }
+        EircAutoSubmitWorker.schedule(app)
+    }
+
+    fun loginEirc(login: String, password: String, loginType: String, accountNumber: String) {
+        val cleanLogin = login.trim()
+        val cleanAcc = accountNumber.trim()
+        if (cleanAcc.isNotBlank()) prefs.eircAccountNumber = cleanAcc
+        prefs.eircLogin = cleanLogin
+        prefs.eircPassword = password
+        prefs.eircLoginType = loginType
+        viewModelScope.launch {
+            _state.update { it.copy(isSubmittingEirc = true, eircLastSubmitError = "") }
+            when (val res = repo.eirc.login(cleanLogin, password, loginType, prefs.eircVerifiedToken)) {
+                is EircLoginResult.Success -> {
+                    prefs.eircAuthToken = res.tokens.auth
+                    if (res.tokens.verified.isNotBlank()) prefs.eircVerifiedToken = res.tokens.verified
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            eircConnected = true,
+                            eircAccountNumber = prefs.eircAccountNumber,
+                            pendingEirc2fa = null,
+                            toastMessage = "ЕИРЦ СПб подключён! Автопередача 24-го числа активна."
+                        )
+                    }
+                    EircAutoSubmitWorker.schedule(app)
+                }
+                is EircLoginResult.TwoFactorRequired -> {
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            pendingEirc2fa = res.challenge,
+                            toastMessage = "Введите код подтверждения из SMS / Email для ЕИРЦ СПб"
+                        )
+                    }
+                }
+                is EircLoginResult.Error -> {
+                    prefs.eircLastSubmitError = res.message
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            eircLastSubmitError = res.message,
+                            toastMessage = res.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmEirc2fa(code: String) {
+        val challenge = _state.value.pendingEirc2fa ?: return
+        viewModelScope.launch {
+            _state.update { it.copy(isSubmittingEirc = true, eircLastSubmitError = "") }
+            val res = repo.eirc.confirmTwoFactor(challenge.transactionId, challenge.confirmationType, code)
+            res.fold(
+                onSuccess = { tokens ->
+                    prefs.eircAuthToken = tokens.auth
+                    if (tokens.verified.isNotBlank()) prefs.eircVerifiedToken = tokens.verified
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            eircConnected = true,
+                            pendingEirc2fa = null,
+                            toastMessage = "2FA подтверждён! ЕИРЦ СПб подключён."
+                        )
+                    }
+                    EircAutoSubmitWorker.schedule(app)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Неверный код ЕИРЦ СПб"
+                    prefs.eircLastSubmitError = msg
+                    _state.update { it.copy(isSubmittingEirc = false, eircLastSubmitError = msg, toastMessage = msg) }
+                }
+            )
+        }
+    }
+
+    fun submitSauresToEircNow() {
+        viewModelScope.launch {
+            _state.update { it.copy(isSubmittingEirc = true, eircLastSubmitError = "") }
+            val res = repo.submitSauresToEircNow()
+            res.fold(
+                onSuccess = { badge ->
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            eircLastSubmitText = badge,
+                            eircLastSubmitError = "",
+                            toastMessage = "Готово! $badge"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Ошибка передачи в ЕИРЦ СПб"
+                    _state.update {
+                        it.copy(
+                            isSubmittingEirc = false,
+                            eircLastSubmitError = msg,
+                            toastMessage = msg
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun logoutEirc() {
+        prefs.eircAuthToken = ""
+        prefs.eircVerifiedToken = ""
+        prefs.eircPassword = ""
+        _state.update {
+            it.copy(
+                eircConnected = false,
+                pendingEirc2fa = null,
+                toastMessage = "Вышли из ЛК ЕИРЦ СПб"
+            )
+        }
     }
 
     fun saveTuyaCreds(accessId: String, secret: String, uid: String, region: String) {
