@@ -2887,7 +2887,7 @@ private fun TvRemoteControlPanel(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        "Пульт ДУ • Яндекс",
+                        if (device.bindingFor(Ecosystem.YANDEX) != null) "Пульт ДУ • Яндекс" else "Пульт ДУ • Wi-Fi",
                         color = TextPrimary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold
@@ -2895,11 +2895,11 @@ private fun TvRemoteControlPanel(
                 }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = AccentViolet.copy(alpha = 0.16f)
+                    color = (if (device.bindingFor(Ecosystem.YANDEX) != null) AccentViolet else AccentCyan).copy(alpha = 0.16f)
                 ) {
                     Text(
-                        text = "ИК-пульт",
-                        color = AccentViolet,
+                        text = if (device.bindingFor(Ecosystem.YANDEX) != null) "ИК-пульт" else "Wi-Fi ADB",
+                        color = if (device.bindingFor(Ecosystem.YANDEX) != null) AccentViolet else AccentCyan,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -2907,9 +2907,9 @@ private fun TvRemoteControlPanel(
                 }
             }
 
-            // 1. Power Controls (split Включить / Выключить just like Yandex IR Remote, or single Power button)
-            if (device.canToggle) {
-                if (device.onOffSplit) {
+            // 1. Power Controls (split Включить / Выключить for Yandex IR split remotes OR any Wi-Fi ADB box)
+            if (device.canToggle || ugoosConnected) {
+                if (device.onOffSplit || ugoosConnected) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
