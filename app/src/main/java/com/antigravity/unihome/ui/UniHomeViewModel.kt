@@ -2748,11 +2748,54 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         syncAll()
     }
 
+    fun startHomeAssistantStream(camera: CameraConfig) {
+        val url = prefs.homeAssistantUrl
+        val token = prefs.homeAssistantToken
+        if (url.isBlank() || token.isBlank() || camera.haEntityId.isBlank()) {
+            _state.update { it.copy(toastMessage = "Не задан URL/токен Home Assistant или entity_id камеры") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(loadingCameraIds = it.loadingCameraIds + camera.id) }
+            val res = repo.homeAssistant.fetchCameraHlsStream(url, token, camera.haEntityId)
+            res.fold(
+                onSuccess = { streamUrl ->
+                    _state.update {
+                        it.copy(
+                            loadingCameraIds = it.loadingCameraIds - camera.id,
+                            activeCloudStreams = it.activeCloudStreams + (
+                                camera.id to XiaomiCameraStreamResult(
+                                    streamUrl = streamUrl,
+                                    protocol = "HA HLS",
+                                    stopSiid = -1,
+                                    stopAiid = -1
+                                )
+                            ),
+                            toastMessage = "Подключён поток ${camera.name}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            loadingCameraIds = it.loadingCameraIds - camera.id,
+                            toastMessage = err.message ?: "Не удалось запустить поток Home Assistant"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
     companion object {
         fun findMatchingCameraConfig(device: UnifiedDevice, cameras: List<CameraConfig>): CameraConfig? {
             val xiaomiDid = device.bindingFor(Ecosystem.MI_HOME)?.externalId.orEmpty()
             if (xiaomiDid.isNotBlank()) {
                 cameras.firstOrNull { it.xiaomiDid == xiaomiDid }?.let { return it }
+            }
+            val haEntity = device.bindingFor(Ecosystem.HOME_ASSISTANT)?.externalId.orEmpty()
+            if (haEntity.isNotBlank()) {
+                cameras.firstOrNull { it.haEntityId == haEntity }?.let { return it }
             }
             cameras.firstOrNull { it.id == device.uid }?.let { return it }
             cameras.firstOrNull { cam ->

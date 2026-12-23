@@ -106,6 +106,9 @@ fun CamerasScreen(
             cam.ecosystem == Ecosystem.MI_HOME && cam.xiaomiDid.isNotBlank() && !isCloudActive && !isCloudLoading -> {
                 viewModel.startXiaomiCloudStream(cam)
             }
+            cam.ecosystem == Ecosystem.HOME_ASSISTANT && cam.haEntityId.isNotBlank() && !isCloudActive && !isCloudLoading -> {
+                viewModel.startHomeAssistantStream(cam)
+            }
         }
     }
 
@@ -307,6 +310,9 @@ fun CamerasScreen(
                                 isXiaomiCloudBound -> {
                                     viewModel.startXiaomiCloudStream(cam)
                                 }
+                                cam.ecosystem == Ecosystem.HOME_ASSISTANT && cam.haEntityId.isNotBlank() -> {
+                                    viewModel.startHomeAssistantStream(cam)
+                                }
                                 cam.ecosystem == Ecosystem.TDSEE -> {
                                     NativeAppLauncher.openEcosystemApp(context, Ecosystem.TDSEE)
                                 }
@@ -341,7 +347,15 @@ fun CamerasScreen(
             CameraArchiveDialog(
                 camera = cam,
                 haBaseUrl = viewModel.prefs.homeAssistantUrl,
-                onOpenNativeArchive = { NativeAppLauncher.openEcosystemApp(context, cam.ecosystem) },
+                onOpenNativeArchive = { eco -> NativeAppLauncher.openEcosystemApp(context, eco) },
+                onPlayRtspArchive = { archiveRtspUrl ->
+                    archiveCamera = null
+                    fullscreenSession = FullscreenStreamSession(
+                        camera = cam,
+                        streamUrl = archiveRtspUrl,
+                        protocol = "RTSP Архив"
+                    )
+                },
                 onDismiss = { archiveCamera = null }
             )
         }
@@ -823,21 +837,47 @@ private fun CameraHubCard(
 private fun CameraArchiveDialog(
     camera: CameraConfig,
     haBaseUrl: String,
-    onOpenNativeArchive: () -> Unit,
+    onOpenNativeArchive: (Ecosystem) -> Unit,
+    onPlayRtspArchive: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val webArchiveUrl = remember(camera, haBaseUrl) {
+    val cameraIp = remember(camera) {
+        camera.localIp.trim().ifBlank {
+            listOf(camera.rtspUrl, camera.onvifUrl).firstNotNullOfOrNull { u ->
+                if (u.isBlank()) null else runCatching { Uri.parse(u).host }.getOrNull()?.takeIf { it.isNotBlank() }
+            }.orEmpty()
+        }
+    }
+    val isImouLike = remember(camera) {
+        val n = "${camera.name} ${camera.rtspUrl}".lowercase()
+        camera.ecosystem == Ecosystem.IMOU || n.contains("imou") || n.contains("ranger") || n.contains("realmonitor")
+    }
+    val isThinginoLike = remember(camera) {
+        val n = "${camera.name} ${camera.rtspUrl}".lowercase()
+        n.contains("thingino") || n.contains("/ch0") || n.contains("/ch1")
+    }
+    val webArchiveUrl = remember(camera, haBaseUrl, cameraIp, isThinginoLike) {
         when {
+            isThinginoLike && cameraIp.isNotBlank() -> "http://$cameraIp/sd/"
             camera.ecosystem == Ecosystem.HOME_ASSISTANT && haBaseUrl.isNotBlank() ->
                 "${haBaseUrl.trimEnd('/')}/media-browser"
-            camera.localIp.isNotBlank() -> "http://${camera.localIp.trim()}/"
-            camera.onvifUrl.startsWith("http") -> {
-                val host = Uri.parse(camera.onvifUrl).host
-                if (!host.isNullOrBlank()) "http://$host/" else ""
-            }
+            cameraIp.isNotBlank() -> "http://$cameraIp/"
             else -> ""
         }
+    }
+
+    fun buildImouPlaybackUrl(minutesAgo: Int): String? {
+        if (cameraIp.isBlank()) return null
+        val parsed = runCatching { Uri.parse(camera.rtspUrl) }.getOrNull()
+        val userInfo = parsed?.userInfo?.takeIf { it.isNotBlank() }
+            ?: if (camera.username.isNotBlank()) "${camera.username}:${camera.password}" else "admin:${camera.password}"
+        val port = parsed?.port?.takeIf { it > 0 } ?: 554
+        val fmt = java.text.SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", java.util.Locale.US)
+        val nowMs = System.currentTimeMillis()
+        val startStr = fmt.format(java.util.Date(nowMs - minutesAgo * 60_000L))
+        val endStr = fmt.format(java.util.Date(nowMs))
+        return "rtsp://$userInfo@$cameraIp:$port/cam/playback?channel=1&subtype=0&starttime=$startStr&endtime=$endStr"
     }
 
     AlertDialog(
@@ -852,14 +892,54 @@ private fun CameraArchiveDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Выберите способ просмотра записей с SD-карты, NVR или облачного архива камеры:",
+                    if (isImouLike) {
+                        "Imou Ranger 2 пишет на SD-карту в формат .dav. Можно смотреть архив прямо в плеере по RTSP Playback или открыть приложение Imou Life:"
+                    } else if (isThinginoLike) {
+                        "Камера Xiaomi Thingino сохраняет обычные MP4/TS-записи на SD-карту и отдаёт их через встроенный веб-сервер:"
+                    } else {
+                        "Выберите способ просмотра записей с SD-карты, NVR или облачного архива камеры:"
+                    },
                     color = TextSecondary,
                     fontSize = 13.sp
                 )
-                if (camera.ecosystem.packageName.isNotBlank()) {
+
+                if (isImouLike && cameraIp.isNotBlank()) {
+                    Text("Воспроизвести архив в плеере (RTSP Playback):", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("−15м" to 15, "−1ч" to 60, "−3ч" to 180, "−12ч" to 720).forEach { (label, mins) ->
+                            FilledTonalButton(
+                                onClick = {
+                                    buildImouPlaybackUrl(mins)?.let { onPlayRtspArchive(it) }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
+                if (isImouLike) {
                     Button(
                         onClick = {
-                            onOpenNativeArchive()
+                            onOpenNativeArchive(Ecosystem.IMOU)
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(Ecosystem.IMOU.accentHex),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Открыть архив в Imou Life", fontWeight = FontWeight.Bold)
+                    }
+                } else if (camera.ecosystem.packageName.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            onOpenNativeArchive(camera.ecosystem)
                             onDismiss()
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -873,6 +953,7 @@ private fun CameraArchiveDialog(
                         Text("Открыть архив в ${camera.ecosystem.displayName}", fontWeight = FontWeight.Bold)
                     }
                 }
+
                 if (webArchiveUrl.isNotBlank()) {
                     OutlinedButton(
                         onClick = {
@@ -888,15 +969,12 @@ private fun CameraArchiveDialog(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Веб-архив ($webArchiveUrl)", color = TextPrimary, fontSize = 12.sp)
+                        Text(
+                            if (isThinginoLike) "SD-архив Thingino ($webArchiveUrl)" else "Веб-архив ($webArchiveUrl)",
+                            color = TextPrimary,
+                            fontSize = 12.sp
+                        )
                     }
-                }
-                if (camera.rtspUrl.isNotBlank()) {
-                    Text(
-                        "RTSP поток: ${camera.rtspUrl.substringBefore('@').ifBlank { camera.rtspUrl }}",
-                        color = TextSecondary,
-                        fontSize = 11.sp
-                    )
                 }
             }
         },
@@ -1435,6 +1513,28 @@ private fun CameraConfigDialog(
                     label = { Text("RTSP / HLS URL (опционально для Xiaomi P2P)") },
                     singleLine = true
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val ipHint = initial.localIp.ifBlank { "192.168.1.100" }
+                    AssistChip(
+                        onClick = {
+                            user = "thingino"
+                            if (pass.isBlank()) pass = "thingino"
+                            rtspUrl = "rtsp://$user:$pass@$ipHint:554/ch0"
+                            if (onvifUrl.isBlank()) onvifUrl = "http://$ipHint:80/onvif/device_service"
+                            ptz = true
+                        },
+                        label = { Text("Xiaomi Thingino", fontSize = 10.sp) }
+                    )
+                    AssistChip(
+                        onClick = {
+                            user = "admin"
+                            rtspUrl = "rtsp://$user:${pass.ifBlank { "SAFETY_CODE" }}@$ipHint:554/cam/realmonitor?channel=1&subtype=0"
+                            if (onvifUrl.isBlank()) onvifUrl = "http://$ipHint:80/onvif/device_service"
+                            ptz = true
+                        },
+                        label = { Text("Imou Ranger 2", fontSize = 10.sp) }
+                    )
+                }
                 if (initial.ecosystem == Ecosystem.TDSEE) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(

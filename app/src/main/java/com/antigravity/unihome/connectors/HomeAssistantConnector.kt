@@ -5,7 +5,9 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import com.antigravity.unihome.model.*
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -13,6 +15,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -291,6 +296,92 @@ class HomeAssistantConnector {
                     throw IllegalStateException("HA climate.set_temperature HTTP ${resp.code}: $err")
                 }
             }
+        }
+    }
+
+    /**
+     * Requests a live HLS stream URL from Home Assistant via WebSocket (`camera/stream`).
+     * Works for all HA cameras (Imou Ranger 2, Xiaomi Thingino, ONVIF, RTSP, Frigate, etc.).
+     */
+    suspend fun fetchCameraHlsStream(
+        baseUrl: String,
+        accessToken: String,
+        entityId: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanBase = normalizeBaseUrl(baseUrl)
+            val wsUrl = when {
+                cleanBase.startsWith("https://") -> "wss://${cleanBase.removePrefix("https://")}/api/websocket"
+                cleanBase.startsWith("http://") -> "ws://${cleanBase.removePrefix("http://")}/api/websocket"
+                else -> "ws://$cleanBase/api/websocket"
+            }
+
+            val latch = CountDownLatch(1)
+            val resultRef = AtomicReference<Result<String>?>(null)
+
+            val wsReq = Request.Builder().url(wsUrl).build()
+            val ws = http.newWebSocket(wsReq, object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    runCatching {
+                        val msg = JSONObject(text)
+                        when (msg.optString("type")) {
+                            "auth_required" -> {
+                                val authJson = JSONObject()
+                                    .put("type", "auth")
+                                    .put("access_token", accessToken.trim())
+                                webSocket.send(authJson.toString())
+                            }
+                            "auth_ok" -> {
+                                val streamCmd = JSONObject()
+                                    .put("id", 1)
+                                    .put("type", "camera/stream")
+                                    .put("entity_id", entityId)
+                                    .put("format", "hls")
+                                webSocket.send(streamCmd.toString())
+                            }
+                            "auth_invalid" -> {
+                                resultRef.set(Result.failure(IllegalStateException("HA WebSocket auth_invalid")))
+                                latch.countDown()
+                                webSocket.close(1000, "auth_invalid")
+                            }
+                            "result" -> {
+                                if (msg.optInt("id") == 1) {
+                                    if (msg.optBoolean("success", false)) {
+                                        val relUrl = msg.optJSONObject("result")?.optString("url", "").orEmpty().trim()
+                                        if (relUrl.isNotBlank()) {
+                                            val fullUrl = if (relUrl.startsWith("http")) relUrl else "$cleanBase/${relUrl.trimStart('/')}"
+                                            resultRef.set(Result.success(fullUrl))
+                                        } else {
+                                            resultRef.set(Result.failure(IllegalStateException("HA вернул пустой URL потока")))
+                                        }
+                                    } else {
+                                        val errMsg = msg.optJSONObject("error")?.optString("message", "Ошибка camera/stream")
+                                            ?: "Ошибка camera/stream"
+                                        resultRef.set(Result.failure(IllegalStateException(errMsg)))
+                                    }
+                                    latch.countDown()
+                                    webSocket.close(1000, "done")
+                                }
+                            }
+                        }
+                    }.onFailure { err ->
+                        resultRef.compareAndSet(null, Result.failure(err))
+                        latch.countDown()
+                    }
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    resultRef.compareAndSet(null, Result.failure(t))
+                    latch.countDown()
+                }
+            })
+
+            val completed = latch.await(8, TimeUnit.SECONDS)
+            if (!completed) {
+                ws.cancel()
+                throw IllegalStateException("Таймаут получения HLS-потока от Home Assistant")
+            }
+            resultRef.get()?.getOrThrow() ?: throw IllegalStateException("Не удалось получить поток камеры HA")
         }
     }
 

@@ -137,8 +137,14 @@ class UnifiedHomeRepository(
         val existingXiaoDids = existingLiveDevices
             .mapNotNull { it.bindingFor(Ecosystem.MI_HOME)?.externalId }
             .toSet()
+        val existingHaEntities = existingLiveDevices
+            .mapNotNull { it.bindingFor(Ecosystem.HOME_ASSISTANT)?.externalId }
+            .toSet()
         return cameras
-            .filter { cam -> cam.xiaomiDid.isBlank() || cam.xiaomiDid !in existingXiaoDids }
+            .filter { cam ->
+                (cam.xiaomiDid.isBlank() || cam.xiaomiDid !in existingXiaoDids) &&
+                    (cam.haEntityId.isBlank() || cam.haEntityId !in existingHaEntities)
+            }
             .map { cam ->
                 UnifiedDevice(
                     uid = cam.id,
@@ -661,7 +667,45 @@ class UnifiedHomeRepository(
         sauresRes?.let { liveDevices.addAll(it) }
         if (googleHomeRes.isNotEmpty()) liveDevices.addAll(googleHomeRes)
         if (honorRes.isNotEmpty()) liveDevices.addAll(honorRes)
-        if (homeAssistantRes.isNotEmpty()) liveDevices.addAll(homeAssistantRes)
+        if (homeAssistantRes.isNotEmpty()) {
+            liveDevices.addAll(homeAssistantRes)
+            // AUTO-BIND Home Assistant cameras (Imou Ranger 2, Thingino Xiaomi, ONVIF, etc.) into Cameras tab
+            val haCams = homeAssistantRes.filter { it.category == DeviceCategory.CAMERA }
+            if (haCams.isNotEmpty()) {
+                val updatedCams = prefs.getCameras().toMutableList()
+                var changed = false
+                for (camDev in haCams) {
+                    val entityId = camDev.bindingFor(Ecosystem.HOME_ASSISTANT)?.externalId ?: continue
+                    val camId = "cam_ha_${entityId.replace('.', '_')}"
+                    val existingIdx = updatedCams.indexOfFirst { it.haEntityId == entityId || it.id == camId }
+                    if (existingIdx >= 0) {
+                        val cur = updatedCams[existingIdx]
+                        val next = cur.copy(
+                            name = camDev.name.ifBlank { cur.name },
+                            haEntityId = entityId
+                        )
+                        if (next != cur) {
+                            updatedCams[existingIdx] = next
+                            changed = true
+                        }
+                    } else {
+                        updatedCams.add(
+                            CameraConfig(
+                                id = camId,
+                                name = camDev.name,
+                                home = camDev.home,
+                                room = camDev.room,
+                                ecosystem = Ecosystem.HOME_ASSISTANT,
+                                supportsPtz = true,
+                                haEntityId = entityId
+                            )
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) prefs.saveCameras(updatedCams)
+            }
+        }
 
         // Apply Yandex Glagol local WebSocket live playback state & Quasar IR capabilities
         val enrichedLiveDevices = liveDevices.map { dev ->
