@@ -146,6 +146,22 @@ object UgoosRemoteBatteryParser {
         var bestConnected = false
         var bestScore = -1
 
+        // 0. Parse direct BLE GATT Battery Service (0x180F / 0x2A19) helper output:
+        //    GATT_BATT|AA:BB:CC:DD:EE:FF|UR02|66
+        for (line in lines) {
+            if (line.startsWith("GATT_BATT|")) {
+                val parts = line.split("|")
+                val name = parts.getOrNull(2).orEmpty().trim()
+                val pct = parts.getOrNull(3).orEmpty().trim().toIntOrNull()
+                if (pct != null && pct in 0..100) {
+                    bestScore = 120
+                    bestBattery = pct
+                    if (name.isNotBlank()) bestRemoteName = name
+                    bestConnected = true
+                }
+            }
+        }
+
         // 1. Parse model & Linux kernel power_supply HID battery lines:
         //    MODEL:Ugoos X5M Pro
         //    PS|hid-aa:bb:cc:dd:ee:ff-battery|85|UR02
@@ -283,37 +299,10 @@ object UgoosRemoteBatteryParser {
             }
         }
 
-        val interestingKeywords = listOf("cap:", "batt", "level", "capacity", "2a19", "180f", "bsvc:", "in:", "svc:", "sys:", "%")
-        val filteredDiag = lines.filterNot { line ->
-            val l = line.lowercase()
-            l.startsWith("model:") ||
-                l.startsWith("ps_list:") ||
-                l.startsWith("tail:") ||
-                l.contains("profile connection policy") ||
-                l.contains("optional codec(") ||
-                l.contains("custom metadata(") ||
-                l.contains("batterycontroller") ||
-                l.contains("battery listeners") ||
-                l.contains("connected   xx:xx:xx:xx:") ||
-                l.contains("discoveryendms") ||
-                l.contains("scan mode") ||
-                l.contains("scan_mode") ||
-                l.contains("uid/pid=") ||
-                Regex("""ms\s*:\s*[0-9a-f]{2}:""").containsMatchIn(l)
-        }.map { it.take(120) }.distinct()
-        val prioritizedDiag = (
-            filteredDiag.filter { l -> interestingKeywords.any { l.lowercase().contains(it) } } +
-                filteredDiag.filterNot { l -> interestingKeywords.any { l.lowercase().contains(it) } }
-            ).distinct().take(12).joinToString("\n").take(600)
-
         val note = when {
             bestBattery != null -> ""
-            bestRemoteName.isNotBlank() && prioritizedDiag.isNotBlank() ->
-                "Пульт «$bestRemoteName» найден, но заряд не распознан.\nДиагностика:\n$prioritizedDiag"
             bestRemoteName.isNotBlank() ->
-                "Пульт «$bestRemoteName» найден, но заряд не передаётся — нажмите кнопку на пульте и обновите."
-            prioritizedDiag.isNotBlank() ->
-                "Приставка ответила, но заряд пульта не найден.\nДиагностика:\n$prioritizedDiag"
+                "Пульт «$bestRemoteName» найден, но сейчас в спящем режиме — нажмите любую кнопку на пульте и обновите."
             else ->
                 "Приставка ответила, но BT-пульт не передал заряд (нажмите кнопку на пульте UR02 и обновите)."
         }
@@ -381,21 +370,54 @@ class UgoosLanConnector {
         port: Int = 5555,
         keyPair: KeyPair
     ): Result<UgoosRemoteBatteryInfo> = withContext(Dispatchers.IO) {
-        val cmd = buildString {
+        // 1. Primary path for Android 12-14 TV (Ugoos X5M / UR02):
+        //    Silently deploy (once) and execute our 9 KB pure-Java BLE GATT Battery Service (0x180F/0x2A19) helper.
+        val dexPath = UgoosBattDexPayload.REMOTE_PATH
+        val expectedSize = UgoosBattDexPayload.BYTE_SIZE
+        val gattCmd = "echo \"MODEL:\$(getprop ro.product.model)\"; if [ -f $dexPath ] && [ \"\$(wc -c < $dexPath 2>/dev/null)\" = \"$expectedSize\" ]; then CLASSPATH=$dexPath app_process /system/bin BleRemoteBatteryReader; else echo \"NEED_DEX\"; fi"
+        val firstRun = runShellCommand(host, port, keyPair, gattCmd, timeoutMs = 10_000)
+        if (firstRun.isSuccess) {
+            var out = firstRun.getOrDefault("")
+            if (out.contains("NEED_DEX")) {
+                // Upload base64 payload in safe shell chunks once
+                val b64 = UgoosBattDexPayload.BASE64
+                val tmpB64 = "$dexPath.b64"
+                runShellCommand(host, port, keyPair, "rm -f $tmpB64 $dexPath", timeoutMs = 5_000)
+                val chunkSize = 2048
+                var offset = 0
+                while (offset < b64.length) {
+                    val end = minOf(offset + chunkSize, b64.length)
+                    val chunk = b64.substring(offset, end)
+                    runShellCommand(host, port, keyPair, "printf '%s' '$chunk' >> $tmpB64", timeoutMs = 6_000)
+                    offset = end
+                }
+                val decodeAndRun = runShellCommand(
+                    host, port, keyPair,
+                    "base64 -d $tmpB64 > $dexPath 2>/dev/null; rm -f $tmpB64; echo \"MODEL:\$(getprop ro.product.model)\"; CLASSPATH=$dexPath app_process /system/bin BleRemoteBatteryReader",
+                    timeoutMs = 12_000
+                )
+                if (decodeAndRun.isSuccess) {
+                    out = decodeAndRun.getOrDefault("")
+                }
+            }
+            val parsed = UgoosRemoteBatteryParser.parseShellOutput(out)
+            if (parsed.batteryPercent != null) {
+                safeLog("Ugoos GATT battery ($host:$port): ${parsed.remoteName}=${parsed.batteryPercent}%")
+                return@withContext Result.success(parsed)
+            }
+        }
+
+        // 2. Fallback path for older kernels/firmwares exposing /sys/class/power_supply or dumpsys BatteryService
+        val fallbackCmd = buildString {
             append("echo \"MODEL:\$(getprop ro.product.model)\"; ")
             append("for p in /sys/class/power_supply/*; do ")
             append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
             append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
-            append("find /sys -maxdepth 5 -iname '*batt*' 2>/dev/null | head -n 10; ")
-            append("BT=\$(dumpsys bluetooth_manager 2>/dev/null); ")
-            append("echo \"\$BT\" | grep -iE 'Profile:' | head -n 20; ")
-            append("echo \"\$BT\" | grep -iE 'mBattery|batteryLevel|battery_level|battery:|battery =|2a19|180f|BatteryService|rssi' | grep -ivE 'profile connection policy|optional codec|custom metadata|BatteryController|battery listeners' | head -n 30; ")
-            append("echo \"\$BT\" | grep -iE 'UR0[12]|Ugoos' | head -n 5; ")
-            append("dumpsys activity services com.android.bluetooth 2>/dev/null | grep -iE 'BatteryService|mBattery|level' | head -n 10")
+            append("dumpsys bluetooth_manager 2>/dev/null | grep -iE 'mBattery|batteryLevel|battery_level|UR0[12]|Ugoos' | grep -ivE 'profile connection policy|optional codec|custom metadata|BatteryController|battery listeners' | head -n 30")
         }
-        runShellCommand(host, port, keyPair, cmd).map { out ->
-            safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(900)}")
+        runShellCommand(host, port, keyPair, fallbackCmd).map { out ->
+            safeLog("Ugoos fallback battery probe ($host:$port) len=${out.length}")
             UgoosRemoteBatteryParser.parseShellOutput(out)
         }
     }

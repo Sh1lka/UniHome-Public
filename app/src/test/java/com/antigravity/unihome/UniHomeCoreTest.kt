@@ -1303,5 +1303,13 @@ class UniHomeCoreTest {
         val parsedUevent = UgoosRemoteBatteryParser.parseShellOutput(ueventOut, nowSec = 1_797_800_000L)
         assertEquals(66, parsedUevent.batteryPercent)
         assertEquals("UR02", parsedUevent.remoteName)
+
+        // 6) Direct BLE GATT Battery Service helper output (Android 12-14 TV)
+        val gattOut = "MODEL:X5M\nGATT_BATT|AA:BB:CC:DD:EE:FF|UR02|66"
+        val parsedGatt = UgoosRemoteBatteryParser.parseShellOutput(gattOut, nowSec = 1_797_800_000L)
+        assertEquals(66, parsedGatt.batteryPercent)
+        assertEquals("UR02", parsedGatt.remoteName)
+        assertEquals("X5M", parsedGatt.boxModel)
+        assertTrue(parsedGatt.isConnected)
     }
 }
