@@ -3672,13 +3672,13 @@ private fun TvRemoteControlPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Подключение Ugoos X5M по Wi-Fi (заряд BT-пульта UR02 + полный D-pad)",
+                            text = "Подключение «${device.name}» по Wi-Fi (заряд BT-пульта + полный D-pad)",
                             color = TextPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "На Ugoos X5M: Настройки → Настройки Ugoos → Отладка → включите «ADB по сети» (порт 5555). При первом подключении нажмите «Разрешить всегда» на экране ТВ.",
+                            text = "На приставке «${device.name}»: Настройки → Настройки Ugoos → Отладка → включите «ADB по сети» (порт 5555). При первом подключении нажмите «Разрешить всегда» на экране ТВ.",
                             color = TextSecondary,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
@@ -3704,7 +3704,7 @@ private fun TvRemoteControlPanel(
                             } else {
                                 Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Найти Ugoos X5M в домашней сети", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                Text("Найти приставку в домашней сети", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
 
@@ -3743,7 +3743,7 @@ private fun TvRemoteControlPanel(
                             OutlinedTextField(
                                 value = ipInput,
                                 onValueChange = { ipInput = it },
-                                label = { Text("IP Ugoos (напр. 192.168.1.50)", fontSize = 11.sp) },
+                                label = { Text("IP приставки (напр. 192.168.1.50)", fontSize = 11.sp) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
