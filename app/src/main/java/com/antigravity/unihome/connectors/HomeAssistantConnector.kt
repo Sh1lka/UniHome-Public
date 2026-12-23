@@ -119,15 +119,121 @@ class HomeAssistantConnector {
                     throw IllegalStateException("Home Assistant HTTP ${resp.code}: ${body.take(120)}")
                 }
                 val arr = JSONArray(body)
-                val out = mutableListOf<UnifiedDevice>()
+                val primaryRaw = mutableListOf<Pair<String, UnifiedDevice>>()
+                val sensorRaw = mutableListOf<Pair<String, UnifiedDevice>>()
+
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
+                    val entityId = obj.optString("entity_id", "").trim()
                     val device = parseEntity(obj, defaultHome) ?: continue
-                    out.add(device)
+                    val domain = entityId.substringBefore('.').lowercase()
+                    if (domain == "sensor" || domain == "binary_sensor") {
+                        sensorRaw.add(entityId to device)
+                    } else {
+                        primaryRaw.add(entityId to device)
+                    }
                 }
-                out
+
+                mergeAndDeduplicateEntities(primaryRaw, sensorRaw)
             }
         }
+    }
+
+    private fun mergeAndDeduplicateEntities(
+        primaryRaw: List<Pair<String, UnifiedDevice>>,
+        sensorRaw: List<Pair<String, UnifiedDevice>>
+    ): List<UnifiedDevice> {
+        // 1. Identify base names & object_ids of main controllable devices
+        val mainBases = primaryRaw
+            .filter { (eid, _) -> eid.substringBefore('.').lowercase() != "lock" }
+            .map { (eid, dev) ->
+                eid.substringAfter('.').lowercase() to dev.name.trim().lowercase()
+            }
+
+        val auxSuffixRegex = Regex(
+            "(блокировк\\S*|child[_\\s]?lock|индикатор\\S*|indicator|подсветк\\S*|backlight|buzzer|зуммер|led[_\\s]?status|status[_\\s]?led)",
+            RegexOption.IGNORE_CASE
+        )
+
+        // 2. Filter out auxiliary child-lock / indicator sub-entities that belong to a parent switch/light
+        val filteredPrimary = primaryRaw.filter { (eid, dev) ->
+            val domain = eid.substringBefore('.').lowercase()
+            val objId = eid.substringAfter('.').lowercase()
+            val nameLower = dev.name.trim().lowercase()
+            val isAuxChild = mainBases.any { (parentObj, parentName) ->
+                if (parentObj == objId && parentName == nameLower) return@any false
+                val nameStartsWithParent = parentName.length >= 3 &&
+                    nameLower.startsWith("$parentName ") &&
+                    auxSuffixRegex.containsMatchIn(nameLower.removePrefix(parentName))
+                val idStartsWithParent = parentObj.length >= 3 &&
+                    objId.startsWith("${parentObj}_") &&
+                    auxSuffixRegex.containsMatchIn(objId.removePrefix(parentObj))
+                nameStartsWithParent || idStartsWithParent
+            }
+            !(isAuxChild && (domain == "lock" || domain == "switch" || domain == "light"))
+        }
+
+        // 3. Deduplicate primary devices with identical normalized names (prefer light/climate/vacuum over switch)
+        fun domainPriority(eid: String): Int = when (eid.substringBefore('.').lowercase()) {
+            "light" -> 6
+            "climate" -> 5
+            "vacuum" -> 4
+            "media_player" -> 3
+            "camera" -> 2
+            "switch" -> 1
+            else -> 0
+        }
+
+        val dedupPrimary = LinkedHashMap<String, Pair<String, UnifiedDevice>>()
+        for (pair in filteredPrimary) {
+            val key = pair.second.name.trim().lowercase().replace(Regex("\\s+"), " ")
+            val existing = dedupPrimary[key]
+            if (existing == null || domainPriority(pair.first) > domainPriority(existing.first)) {
+                dedupPrimary[key] = pair
+            }
+        }
+
+        // 4. Merge child telemetry sensors (power/voltage/current/temp/humidity/battery) into their parent device
+        val mergedParents = dedupPrimary.values.map { it.first to it.second }.toMutableList()
+        val standaloneSensors = mutableListOf<UnifiedDevice>()
+
+        for ((sensorEid, sensorDev) in sensorRaw) {
+            val sensorObj = sensorEid.substringAfter('.').lowercase()
+            val sensorName = sensorDev.name.trim().lowercase()
+            var matchedIdx = -1
+            var bestLen = -1
+
+            for (idx in mergedParents.indices) {
+                val (parentEid, parentDev) = mergedParents[idx]
+                val parentObj = parentEid.substringAfter('.').lowercase()
+                val parentName = parentDev.name.trim().lowercase()
+                val nameMatch = parentName.length >= 3 && sensorName.startsWith("$parentName ")
+                val idMatch = parentObj.length >= 3 && sensorObj.startsWith("${parentObj}_")
+                if (nameMatch || idMatch) {
+                    val score = maxOf(if (nameMatch) parentName.length else 0, if (idMatch) parentObj.length else 0)
+                    if (score > bestLen) {
+                        bestLen = score
+                        matchedIdx = idx
+                    }
+                }
+            }
+
+            if (matchedIdx >= 0) {
+                val (parentEid, parentDev) = mergedParents[matchedIdx]
+                mergedParents[matchedIdx] = parentEid to parentDev.copy(
+                    powerWatts = parentDev.powerWatts ?: sensorDev.powerWatts,
+                    voltageVolts = parentDev.voltageVolts ?: sensorDev.voltageVolts,
+                    currentAmps = parentDev.currentAmps ?: sensorDev.currentAmps,
+                    temperature = parentDev.temperature ?: sensorDev.temperature,
+                    humidity = parentDev.humidity ?: sensorDev.humidity,
+                    battery = parentDev.battery ?: sensorDev.battery
+                )
+            } else {
+                standaloneSensors.add(sensorDev)
+            }
+        }
+
+        return mergedParents.map { it.second } + standaloneSensors
     }
 
     suspend fun toggleEntity(

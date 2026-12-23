@@ -85,6 +85,7 @@ fun CamerasScreen(
 ) {
     val context = LocalContext.current
     var editingCamera by remember { mutableStateOf<CameraConfig?>(null) }
+    var archiveCamera by remember { mutableStateOf<CameraConfig?>(null) }
     var activeLocalRtspId by remember { mutableStateOf<String?>(null) }
     var fullscreenSession by remember { mutableStateOf<FullscreenStreamSession?>(null) }
     var pendingRebootCamera by remember { mutableStateOf<CameraConfig?>(null) }
@@ -328,6 +329,7 @@ fun CamerasScreen(
                         onXiaomiCalibrate = { viewModel.calibrateXiaomiCamera(cam) },
                         onOpenNative = { NativeAppLauncher.openEcosystemApp(context, cam.ecosystem) },
                         onOpenNativeAdjacent = { NativeAppLauncher.openEcosystemAppAdjacent(context, cam.ecosystem) },
+                        onOpenArchive = { archiveCamera = cam },
                         onRequestPowerReboot = { pendingRebootCamera = cam }
                     )
                 }
@@ -335,6 +337,15 @@ fun CamerasScreen(
         }
 
         // ================= IMMERSIVE FULLSCREEN CAMERA OVERLAY =================
+        archiveCamera?.let { cam ->
+            CameraArchiveDialog(
+                camera = cam,
+                haBaseUrl = viewModel.prefs.homeAssistantUrl,
+                onOpenNativeArchive = { NativeAppLauncher.openEcosystemApp(context, cam.ecosystem) },
+                onDismiss = { archiveCamera = null }
+            )
+        }
+
         fullscreenSession?.let { fs ->
             val cam = state.cameras.firstOrNull { it.id == fs.camera.id } ?: fs.camera
             val isXiaomiBound = cam.ecosystem == Ecosystem.MI_HOME && cam.xiaomiDid.isNotBlank()
@@ -426,6 +437,7 @@ private fun CameraHubCard(
     onXiaomiCalibrate: () -> Unit,
     onOpenNative: () -> Unit,
     onOpenNativeAdjacent: () -> Unit,
+    onOpenArchive: () -> Unit,
     onRequestPowerReboot: () -> Unit
 ) {
     val ecoColor = Color(camera.ecosystem.accentHex)
@@ -788,10 +800,112 @@ private fun CameraHubCard(
                             Text(camera.ecosystem.shortTag, color = TextPrimary, fontSize = 13.sp)
                         }
                     }
+
+                    FilledTonalButton(
+                        onClick = onOpenArchive,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = SurfaceElevated,
+                            contentColor = AccentAmber
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = "Архив записей", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Архив", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CameraArchiveDialog(
+    camera: CameraConfig,
+    haBaseUrl: String,
+    onOpenNativeArchive: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val webArchiveUrl = remember(camera, haBaseUrl) {
+        when {
+            camera.ecosystem == Ecosystem.HOME_ASSISTANT && haBaseUrl.isNotBlank() ->
+                "${haBaseUrl.trimEnd('/')}/media-browser"
+            camera.localIp.isNotBlank() -> "http://${camera.localIp.trim()}/"
+            camera.onvifUrl.startsWith("http") -> {
+                val host = Uri.parse(camera.onvifUrl).host
+                if (!host.isNullOrBlank()) "http://$host/" else ""
+            }
+            else -> ""
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceCard,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.History, contentDescription = null, tint = AccentAmber)
+                Text("Архив: ${camera.name}", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Выберите способ просмотра записей с SD-карты, NVR или облачного архива камеры:",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+                if (camera.ecosystem.packageName.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            onOpenNativeArchive()
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(camera.ecosystem.accentHex),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Открыть архив в ${camera.ecosystem.displayName}", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (webArchiveUrl.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(webArchiveUrl))
+                                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            }
+                            onDismiss()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Веб-архив ($webArchiveUrl)", color = TextPrimary, fontSize = 12.sp)
+                    }
+                }
+                if (camera.rtspUrl.isNotBlank()) {
+                    Text(
+                        "RTSP поток: ${camera.rtspUrl.substringBefore('@').ifBlank { camera.rtspUrl }}",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Закрыть", color = AccentCyan)
+            }
+        }
+    )
 }
 
 // =========================================================================
