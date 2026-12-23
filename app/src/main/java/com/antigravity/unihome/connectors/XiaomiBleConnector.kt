@@ -579,20 +579,25 @@ class XiaomiBleConnector(private val context: Context) {
                     var battChar = battSvc?.getCharacteristic(batteryLevelCharUuid)
                     var battSvcUuid = battSvc?.uuid
                     if (battChar == null) {
-                        for (svc in gatt.services) {
-                            val found = svc.getCharacteristic(batteryLevelCharUuid)
-                            if (found != null) {
-                                battChar = found
-                                battSvcUuid = svc.uuid
-                                break
+                        outer@ for (svc in gatt.services) {
+                            for (ch in svc.characteristics) {
+                                val u = ch.uuid.toString()
+                                if (u.startsWith("00002a19", ignoreCase = true)) {
+                                    Log.i(TAG, "Found 2A19 char: svc=${svc.uuid} char=${ch.uuid} props=0x${ch.properties.toString(16)}")
+                                    battChar = ch
+                                    battSvcUuid = svc.uuid
+                                    break@outer
+                                }
                             }
                         }
                     }
                     if (battChar != null) {
-                        Log.i(TAG, "Reading GATT Battery Level (0x2A19) from svc=$battSvcUuid on ${device.address}...")
+                        Log.i(TAG, "Reading GATT Battery Level (0x2A19) from svc=$battSvcUuid char=${battChar.uuid} props=0x${battChar.properties.toString(16)} on ${device.address}...")
                         val started = gatt.readCharacteristic(battChar)
                         if (started) return
                         Log.w(TAG, "readCharacteristic(0x2A19) returned false on ${device.address}")
+                    } else {
+                        Log.w(TAG, "No 0x2A19 characteristic found in any GATT service on ${device.address}")
                     }
                 }
                 if (!resultDeferred.isCompleted) {
@@ -607,7 +612,7 @@ class XiaomiBleConnector(private val context: Context) {
                 status: Int
             ) {
                 Log.i(TAG, "GATT read(legacy) uuid=${characteristic.uuid} status=$status len=${characteristic.value?.size ?: 0}")
-                if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == batteryLevelCharUuid) {
+                if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid.toString().startsWith("00002a19", ignoreCase = true)) {
                     val v = characteristic.value
                     if (v != null && v.isNotEmpty()) {
                         val pct = v[0].toInt() and 0xFF
@@ -626,7 +631,7 @@ class XiaomiBleConnector(private val context: Context) {
                 status: Int
             ) {
                 Log.i(TAG, "GATT read uuid=${characteristic.uuid} status=$status len=${value.size}")
-                if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid == batteryLevelCharUuid) {
+                if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid.toString().startsWith("00002a19", ignoreCase = true)) {
                     if (value.isNotEmpty()) {
                         val pct = value[0].toInt() and 0xFF
                         if (pct in 0..100) battery = pct
