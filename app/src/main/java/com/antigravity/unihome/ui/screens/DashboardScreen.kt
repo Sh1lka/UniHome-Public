@@ -952,7 +952,13 @@ fun DashboardScreen(
                                                                 onDragCancel = { dragCtrl.clear() }
                                                             )
                                                         },
-                                                    onToggle = { viewModel.toggleDevice(dev) },
+                                                    onToggle = {
+                                                        if (dev.category == DeviceCategory.TV && !dev.canToggle) {
+                                                            viewModel.sendDevicePowerExplicit(dev, turnOn = dev.isOn != true)
+                                                        } else {
+                                                            viewModel.toggleDevice(dev)
+                                                        }
+                                                    },
                                                     onTempStep = { delta ->
                                                         viewModel.setTemperature(dev, (dev.targetTemperature ?: 22.0) + delta)
                                                     },
@@ -1454,7 +1460,7 @@ private fun ExpressiveDeviceCard(
                 RealisticDeviceIcon(device = device, size = 48.dp)
 
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (device.canToggle) {
+                    if (device.canToggle || device.category == DeviceCategory.TV) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1547,7 +1553,7 @@ private fun ExpressiveDeviceCard(
                                 )
                             }
                         }
-                    } else if (device.category == DeviceCategory.DOOR_LOCK || device.battery != null) {
+                    } else if (device.category != DeviceCategory.TV && (device.category == DeviceCategory.DOOR_LOCK || device.battery != null)) {
                         val batt = device.battery
                         val isStaleOffline = !device.isOnline && device.category != DeviceCategory.DOOR_LOCK
                         val battColor = when {
