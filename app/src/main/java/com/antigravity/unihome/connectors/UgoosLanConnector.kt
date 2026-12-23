@@ -283,18 +283,23 @@ object UgoosRemoteBatteryParser {
             }
         }
 
-        val interestingKeywords = listOf("batt", "level", "capacity", "power", "2a19", "180f", "mac:", "tail:", "bsvc:", "input:", "%")
+        val interestingKeywords = listOf("cap:", "batt", "level", "capacity", "2a19", "180f", "bsvc:", "in:", "svc:", "sys:", "%")
         val filteredDiag = lines.filterNot { line ->
             val l = line.lowercase()
             l.startsWith("model:") ||
                 l.startsWith("ps_list:") ||
+                l.startsWith("tail:") ||
                 l.contains("profile connection policy") ||
                 l.contains("optional codec(") ||
                 l.contains("custom metadata(") ||
+                l.contains("batterycontroller") ||
+                l.contains("battery listeners") ||
+                l.contains("connected   xx:xx:xx:xx:") ||
                 l.contains("discoveryendms") ||
                 l.contains("scan mode") ||
                 l.contains("scan_mode") ||
-                l.contains("uid/pid=")
+                l.contains("uid/pid=") ||
+                Regex("""ms\s*:\s*[0-9a-f]{2}:""").containsMatchIn(l)
         }.map { it.take(120) }.distinct()
         val prioritizedDiag = (
             filteredDiag.filter { l -> interestingKeywords.any { l.lowercase().contains(it) } } +
@@ -382,13 +387,14 @@ class UgoosLanConnector {
             append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
             append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
+            append("for c in \$(find /sys/devices/virtual/misc/uhid /sys/bus/hid/devices -maxdepth 4 -name capacity 2>/dev/null | head -n 5); do ")
+            append("echo \"SYS:\$c=\$(cat \"\$c\" 2>/dev/null)\"; ")
+            append("done; ")
             append("BT=\$(dumpsys bluetooth_manager 2>/dev/null); ")
-            append("echo \"\$BT\" | grep -iE 'batt|mBatteryLevel|batteryLevel|battery_level|2a19|180f' | grep -ivE 'profile connection policy|optional codec|custom metadata' | head -n 40; ")
-            append("echo \"\$BT\" | sed -n '/Profile: BatteryService/,+20p' | grep -ivE 'profile connection policy' | head -n 20; ")
-            append("MAC=\$(echo \"\$BT\" | grep -iE 'UR0[12]|Ugoos' | grep -oE '[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}' | head -n 1); ")
-            append("if [ -n \"\$MAC\" ]; then TAIL=\$(echo \"\$MAC\" | cut -d: -f5-6); echo \"TAIL:\$TAIL\"; echo \"\$BT\" | grep -iE \"\$TAIL\" | grep -ivE 'profile connection policy|optional codec|custom metadata|scan mode|discoveryend|uid/pid' | head -n 25; fi; ")
-            append("dumpsys input 2>/dev/null | grep -iE 'battery|UR0[12]|Ugoos' | head -n 15; ")
-            append("logcat -d -t 2000 2>/dev/null | grep -iE 'batteryLevel|battery_level|mBatteryLevel|ACTION_BATTERY_LEVEL_CHANGED|2a19' | tail -n 10")
+            append("echo \"\$BT\" | grep -iE 'mBattery|batteryLevel|battery_level|battery:|battery =|2a19|180f|BatteryService' | grep -ivE 'profile connection policy|optional codec|custom metadata|BatteryController|battery listeners' | head -n 30; ")
+            append("echo \"\$BT\" | grep -iE '^\\s*Profile:' | head -n 15; ")
+            append("dumpsys input 2>/dev/null | grep -iE 'UR0[12]|battery|power' | head -n 15; ")
+            append("dumpsys activity services com.android.bluetooth 2>/dev/null | grep -iE 'BatteryService|mBattery|level' | head -n 10")
         }
         runShellCommand(host, port, keyPair, cmd).map { out ->
             safeLog("Ugoos battery probe ($host:$port) len=${out.length} sample=${out.take(900)}")
