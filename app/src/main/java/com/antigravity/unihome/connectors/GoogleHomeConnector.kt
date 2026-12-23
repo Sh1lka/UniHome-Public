@@ -136,13 +136,16 @@ class GoogleHomeConnector {
             val probed = if (cfg.localIp.isNotBlank()) probeCastDevice(cfg.localIp, cfg.port) else null
             val online = probed != null
             val model = probed?.modelName?.ifBlank { cfg.modelName } ?: cfg.modelName
+            val effectiveCategory = inferCategory(model, cfg.name).let { inferred ->
+                if (inferred == DeviceCategory.TV && cfg.category == DeviceCategory.SPEAKER) DeviceCategory.TV else cfg.category
+            }
             result.add(
                 UnifiedDevice(
                     uid = "gh_${cfg.id}",
                     name = cfg.name,
                     home = cfg.home,
                     room = cfg.room.ifBlank { "Гостиная" },
-                    category = cfg.category,
+                    category = effectiveCategory,
                     primarySource = Ecosystem.GOOGLE_HOME,
                     linkedSources = listOf(
                         DeviceSourceBinding(
@@ -243,7 +246,10 @@ class GoogleHomeConnector {
         fun inferCategory(model: String, name: String): DeviceCategory {
             val s = "$model $name".lowercase()
             return when {
-                s.contains("chromecast") || s.contains("google tv") || s.contains("android tv") || s.contains("tv") ->
+                s.contains("chromecast") || s.contains("google tv") || s.contains("android tv") ||
+                    s.contains("ugoos") || s.contains("x4") || s.contains("x5") ||
+                    s.contains("am6") || s.contains("tox") || s.contains("box") ||
+                    s.contains("пристав") || s.contains("shield") || s.contains("tv") ->
                     DeviceCategory.TV
                 s.contains("thermostat") || s.contains("climate") -> DeviceCategory.CLIMATE_AC
                 s.contains("cam") || s.contains("doorbell") -> DeviceCategory.CAMERA

@@ -1213,26 +1213,34 @@ class UnifiedHomeRepository(
 
     fun isUgoosSetTopBox(dev: UnifiedDevice): Boolean {
         if (prefs.getUgoosBoxConfigs().containsKey(dev.uid)) return true
-        if (dev.category != DeviceCategory.TV) return false
         val n = dev.name.lowercase()
         val m = dev.bindingFor(Ecosystem.YANDEX)?.model.orEmpty().lowercase()
-        return n.contains("приставка") ||
-            n.contains("ugoos") ||
-            n.contains("x4") ||
-            n.contains("x5") ||
-            n.contains("am6") ||
-            n.contains("tox") ||
-            n.contains("android tv") ||
-            n.contains("tv box") ||
-            n.contains("tvbox") ||
-            n.contains("mi box") ||
-            n.contains("ми бокс") ||
-            n.contains("box") ||
-            m.contains("tv_box")
+        val gm = dev.bindingFor(Ecosystem.GOOGLE_HOME)?.model.orEmpty().lowercase()
+        val combined = "$n $m $gm"
+        val explicitBoxName = combined.contains("ugoos") ||
+            combined.contains("пристав") ||
+            combined.contains("x4") ||
+            combined.contains("x5") ||
+            combined.contains("am6") ||
+            combined.contains("tox") ||
+            combined.contains("android tv") ||
+            combined.contains("tv box") ||
+            combined.contains("tvbox") ||
+            combined.contains("mi box") ||
+            combined.contains("ми бокс") ||
+            combined.contains("tv_box")
+        if (explicitBoxName) return true
+        return dev.category == DeviceCategory.TV && combined.contains("box")
     }
 
-    fun getUgoosConfigFor(dev: UnifiedDevice): SecurePrefs.UgoosBoxConfig? =
-        prefs.getUgoosBoxConfig(dev.uid, allowLegacyFallback = isLegacyDefaultX5Box(dev))
+    fun getUgoosConfigFor(dev: UnifiedDevice): SecurePrefs.UgoosBoxConfig? {
+        prefs.getUgoosBoxConfig(dev.uid, allowLegacyFallback = isLegacyDefaultX5Box(dev))?.let { return it }
+        val castIp = dev.bindingFor(Ecosystem.GOOGLE_HOME)?.extraParams?.get("ip").orEmpty().trim()
+        if (castIp.isNotBlank()) {
+            return SecurePrefs.UgoosBoxConfig(ip = castIp, port = prefs.ugoosPort, boxModel = dev.name)
+        }
+        return null
+    }
 
     suspend fun refreshUgoosRemoteBattery(device: UnifiedDevice): Result<UgoosRemoteBatteryInfo> {
         val cfg = getUgoosConfigFor(device)
