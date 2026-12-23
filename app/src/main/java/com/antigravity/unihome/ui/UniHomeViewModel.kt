@@ -2433,20 +2433,23 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                     targetMac = mac,
                     beaconKeyHex = beaconKey
                 )
+                val cloudUpdated = repo.refreshDoorLockFromCloud(lock).getOrNull()
+                val baseLock = cloudUpdated ?: lock
                 res.fold(
                     onSuccess = { ble ->
                         anyUpdated = true
-                        val newBatt = ble.batteryPercent ?: lock.battery ?: prefs.getCachedLockBattery(lock.uid)
+                        val newBatt = ble.batteryPercent ?: baseLock.battery ?: prefs.getCachedLockBattery(lock.uid)
                         val newStatus = buildString {
                             append(if (ble.connectedOverGatt) "BT подключён" else "BT рядом (${ble.rssi} dBm)")
                             ble.lockStateText?.let { append(" • $it") }
                                 ?: ble.doorStateText?.let { append(" • $it") }
+                                ?: baseLock.statusText.substringBefore(" • ").takeIf { it.isNotBlank() }?.let { append(" • $it") }
                         }
                         prefs.saveCachedLockTelemetry(lock.uid, newBatt, newStatus)
                         _state.update { st ->
                             val updatedList = st.devices.map { d ->
                                 if (d.uid == lock.uid) {
-                                    d.copy(
+                                    baseLock.copy(
                                         isOnline = true,
                                         battery = newBatt,
                                         statusText = newStatus
@@ -2464,6 +2467,16 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                     },
                     onFailure = { e ->
                         lastErr = e.message
+                        if (cloudUpdated != null) {
+                            anyUpdated = true
+                            _state.update { st ->
+                                val updatedList = st.devices.map { d -> if (d.uid == lock.uid) cloudUpdated else d }
+                                val updatedDetail = st.activeDeviceDetail?.let { act ->
+                                    updatedList.firstOrNull { it.uid == act.uid }
+                                }
+                                st.copy(devices = updatedList, activeDeviceDetail = updatedDetail)
+                            }
+                        }
                     }
                 )
             }

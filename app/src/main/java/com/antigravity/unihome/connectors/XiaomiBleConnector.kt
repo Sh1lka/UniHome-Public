@@ -611,12 +611,13 @@ class XiaomiBleConnector(private val context: Context) {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
-                Log.i(TAG, "GATT read(legacy) uuid=${characteristic.uuid} status=$status len=${characteristic.value?.size ?: 0}")
+                val hex = characteristic.value?.joinToString("") { "%02x".format(it) }.orEmpty()
+                Log.i(TAG, "GATT read(legacy) uuid=${characteristic.uuid} status=$status len=${characteristic.value?.size ?: 0} hex=$hex")
                 if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid.toString().startsWith("00002a19", ignoreCase = true)) {
                     val v = characteristic.value
                     if (v != null && v.isNotEmpty()) {
-                        val pct = v[0].toInt() and 0xFF
-                        if (pct in 0..100) battery = pct
+                        val candidates = v.map { it.toInt() and 0xFF }
+                        battery = candidates.firstOrNull { it in 1..100 } ?: candidates.firstOrNull { it == 0 }
                     }
                 }
                 if (!resultDeferred.isCompleted) {
@@ -630,11 +631,12 @@ class XiaomiBleConnector(private val context: Context) {
                 value: ByteArray,
                 status: Int
             ) {
-                Log.i(TAG, "GATT read uuid=${characteristic.uuid} status=$status len=${value.size}")
+                val hex = value.joinToString("") { "%02x".format(it) }
+                Log.i(TAG, "GATT read uuid=${characteristic.uuid} status=$status len=${value.size} hex=$hex")
                 if (status == BluetoothGatt.GATT_SUCCESS && characteristic.uuid.toString().startsWith("00002a19", ignoreCase = true)) {
                     if (value.isNotEmpty()) {
-                        val pct = value[0].toInt() and 0xFF
-                        if (pct in 0..100) battery = pct
+                        val candidates = value.map { it.toInt() and 0xFF }
+                        battery = candidates.firstOrNull { it in 1..100 } ?: candidates.firstOrNull { it == 0 }
                     }
                 }
                 if (!resultDeferred.isCompleted) {
