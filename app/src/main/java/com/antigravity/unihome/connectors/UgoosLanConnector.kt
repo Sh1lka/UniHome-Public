@@ -387,13 +387,11 @@ class UgoosLanConnector {
             append("if [ -f \"\$p/capacity\" ]; then echo \"PS|\$(basename \"\$p\")|\$(cat \"\$p/capacity\" 2>/dev/null)|\$(cat \"\$p/model_name\" 2>/dev/null)\"; fi; ")
             append("if [ -f \"\$p/uevent\" ]; then echo \"UEVENT|\$(basename \"\$p\")|\$(grep -E '^POWER_SUPPLY_(CAPACITY|MODEL_NAME)=' \"\$p/uevent\" 2>/dev/null | tr '\\n' ';')\"; fi; ")
             append("done; ")
-            append("for c in \$(find /sys/devices/virtual/misc/uhid /sys/bus/hid/devices -maxdepth 4 -name capacity 2>/dev/null | head -n 5); do ")
-            append("echo \"SYS:\$c=\$(cat \"\$c\" 2>/dev/null)\"; ")
-            append("done; ")
+            append("find /sys -maxdepth 5 -iname '*batt*' 2>/dev/null | head -n 10; ")
             append("BT=\$(dumpsys bluetooth_manager 2>/dev/null); ")
-            append("echo \"\$BT\" | grep -iE 'mBattery|batteryLevel|battery_level|battery:|battery =|2a19|180f|BatteryService' | grep -ivE 'profile connection policy|optional codec|custom metadata|BatteryController|battery listeners' | head -n 30; ")
-            append("echo \"\$BT\" | grep -iE '^\\s*Profile:' | head -n 15; ")
-            append("dumpsys input 2>/dev/null | grep -iE 'UR0[12]|battery|power' | head -n 15; ")
+            append("echo \"\$BT\" | grep -iE 'Profile:' | head -n 20; ")
+            append("echo \"\$BT\" | grep -iE 'mBattery|batteryLevel|battery_level|battery:|battery =|2a19|180f|BatteryService|rssi' | grep -ivE 'profile connection policy|optional codec|custom metadata|BatteryController|battery listeners' | head -n 30; ")
+            append("echo \"\$BT\" | grep -iE 'UR0[12]|Ugoos' | head -n 5; ")
             append("dumpsys activity services com.android.bluetooth 2>/dev/null | grep -iE 'BatteryService|mBattery|level' | head -n 10")
         }
         runShellCommand(host, port, keyPair, cmd).map { out ->
