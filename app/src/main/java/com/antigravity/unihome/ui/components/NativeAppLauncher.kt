@@ -28,6 +28,36 @@ object NativeAppLauncher {
     }
 
     /**
+     * Attempts to open a specific Mi Home device/camera directly via `mihome://` deep link
+     * (falls back to launching Mi Home if the installed version ignores external device URIs).
+     */
+    fun openMiHomeDevice(context: Context, did: String, model: String = "") {
+        val cleanDid = did.trim()
+        if (cleanDid.isBlank()) {
+            openEcosystemApp(context, Ecosystem.MI_HOME)
+            return
+        }
+        val candidates = listOf(
+            "mihome://home.mi.com/views/device?did=$cleanDid",
+            "mihome://device?did=$cleanDid"
+        )
+        for (uriStr in candidates) {
+            val ok = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uriStr)).apply {
+                    setPackage(Ecosystem.MI_HOME.packageName)
+                    putExtra("did", cleanDid)
+                    if (model.isNotBlank()) putExtra("model", model)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (ok) return
+        }
+        openEcosystemApp(context, Ecosystem.MI_HOME)
+    }
+
+    /**
      * Attempts to launch the native ecosystem app in a floating/freeform window (via public
      * ActivityOptions.setLaunchBounds) or adjacent split-screen when already in multi-window mode.
      */

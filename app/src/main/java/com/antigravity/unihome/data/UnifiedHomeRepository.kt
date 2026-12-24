@@ -709,55 +709,60 @@ class UnifiedHomeRepository(
 
         // Apply Yandex Glagol local WebSocket live playback state & Quasar IR capabilities
         val enrichedLiveDevices = liveDevices.map { dev ->
-            var nextDev = dev
-            if (liveSpeakerStates.isNotEmpty() && nextDev.category == DeviceCategory.SPEAKER) {
-                val extId = nextDev.bindingFor(Ecosystem.YANDEX)?.extraParams?.get("yandex_ext_id").orEmpty()
-                val qid = YandexGlagolParser.parseQuasarExternalId(extId)?.first?.uppercase()
-                val st = qid?.let { liveSpeakerStates[it] }
-                if (st != null) {
-                    nextDev = nextDev.copy(
-                        isOn = st.isActive,
-                        statusText = st.formatStatusLabel(),
-                        speakerPlayback = st.toPlaybackState()
-                    )
-                }
-            }
-            if (quasarIrCaps.isNotEmpty() && (nextDev.category == DeviceCategory.TV || nextDev.category == DeviceCategory.CLIMATE_AC)) {
-                val yaId = nextDev.bindingFor(Ecosystem.YANDEX)?.externalId
-                val qCaps = yaId?.let { quasarIrCaps[it] }
-                if (qCaps != null) {
-                    nextDev = nextDev.copy(
-                        modeCapabilities = qCaps.modes.ifEmpty { nextDev.modeCapabilities },
-                        rangeCapabilities = qCaps.ranges.ifEmpty { nextDev.rangeCapabilities },
-                        toggleCapabilities = qCaps.toggles.ifEmpty { nextDev.toggleCapabilities },
-                        customButtons = qCaps.customButtons.ifEmpty { nextDev.customButtons },
-                        onOffRetrievable = qCaps.onOffRetrievable,
-                        onOffSplit = qCaps.onOffSplit || nextDev.onOffSplit
-                    )
-                }
-            }
-            if (isUgoosSetTopBox(nextDev)) {
-                val cfg = getUgoosConfigFor(nextDev)
-                val savedCfg = prefs.getUgoosBoxConfig(nextDev.uid, allowLegacyFallback = isLegacyDefaultX5Box(nextDev))
-                val cachedBatt = savedCfg?.cachedBattery
-                val cachedTs = savedCfg?.updatedSec
-                val awake = cfg?.ip?.trim()?.takeIf { it.isNotBlank() }?.let { boxIp ->
-                    ugoos.isBoxAwake(boxIp, cfg.port, prefs.getOrCreateUgoosAdbKeyPair())
-                }
-                nextDev = nextDev.copy(
-                    battery = if (cachedBatt != null && nextDev.battery == null) cachedBatt else nextDev.battery,
-                    lastUpdatedSec = if (cachedBatt != null && nextDev.battery == null) (cachedTs ?: nextDev.lastUpdatedSec) else nextDev.lastUpdatedSec,
-                    isOn = awake ?: nextDev.isOn,
-                    isOnline = if (awake != null) true else nextDev.isOnline,
-                    statusText = when (awake) {
-                        true -> "Включена · ${cfg?.ip}"
-                        false -> "Выключена · ${cfg?.ip}"
-                        null -> nextDev.statusText
+            async {
+                var nextDev = dev
+                if (liveSpeakerStates.isNotEmpty() && nextDev.category == DeviceCategory.SPEAKER) {
+                    val extId = nextDev.bindingFor(Ecosystem.YANDEX)?.extraParams?.get("yandex_ext_id").orEmpty()
+                    val qid = YandexGlagolParser.parseQuasarExternalId(extId)?.first?.uppercase()
+                    val st = qid?.let { liveSpeakerStates[it] }
+                    if (st != null) {
+                        nextDev = nextDev.copy(
+                            isOn = st.isActive,
+                            statusText = st.formatStatusLabel(),
+                            speakerPlayback = st.toPlaybackState()
+                        )
                     }
-                )
+                }
+                if (quasarIrCaps.isNotEmpty() && (nextDev.category == DeviceCategory.TV || nextDev.category == DeviceCategory.CLIMATE_AC)) {
+                    val yaId = nextDev.bindingFor(Ecosystem.YANDEX)?.externalId
+                    val qCaps = yaId?.let { quasarIrCaps[it] }
+                    if (qCaps != null) {
+                        nextDev = nextDev.copy(
+                            modeCapabilities = qCaps.modes.ifEmpty { nextDev.modeCapabilities },
+                            rangeCapabilities = qCaps.ranges.ifEmpty { nextDev.rangeCapabilities },
+                            toggleCapabilities = qCaps.toggles.ifEmpty { nextDev.toggleCapabilities },
+                            customButtons = qCaps.customButtons.ifEmpty { nextDev.customButtons },
+                            onOffRetrievable = qCaps.onOffRetrievable,
+                            onOffSplit = qCaps.onOffSplit || nextDev.onOffSplit
+                        )
+                    }
+                }
+                if (isUgoosSetTopBox(nextDev)) {
+                    val cfg = getUgoosConfigFor(nextDev)
+                    val savedCfg = prefs.getUgoosBoxConfig(nextDev.uid, allowLegacyFallback = isLegacyDefaultX5Box(nextDev))
+                    val cachedBatt = savedCfg?.cachedBattery
+                    val cachedTs = savedCfg?.updatedSec
+                    val awake = cfg?.ip?.trim()?.takeIf { it.isNotBlank() }?.let { boxIp ->
+                        kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                            ugoos.isBoxAwake(boxIp, cfg.port, prefs.getOrCreateUgoosAdbKeyPair())
+                        }
+                    }
+                    android.util.Log.i("UniHomeUgoos", "Box [${nextDev.name}] uid=${nextDev.uid} ip=${cfg?.ip} awake=$awake")
+                    nextDev = nextDev.copy(
+                        battery = if (cachedBatt != null && nextDev.battery == null) cachedBatt else nextDev.battery,
+                        lastUpdatedSec = if (cachedBatt != null && nextDev.battery == null) (cachedTs ?: nextDev.lastUpdatedSec) else nextDev.lastUpdatedSec,
+                        isOn = awake ?: nextDev.isOn,
+                        isOnline = if (awake != null) true else nextDev.isOnline,
+                        statusText = when (awake) {
+                            true -> "Включена · ${cfg?.ip}"
+                            false -> "Выключена · ${cfg?.ip}"
+                            null -> nextDev.statusText
+                        }
+                    )
+                }
+                nextDev
             }
-            nextDev
-        }
+        }.map { it.await() }
 
         // Include user-configured local RTSP/ONVIF cameras alongside cloud devices
         val localCamDevices = buildLocalCameraDevices(cameras, enrichedLiveDevices)

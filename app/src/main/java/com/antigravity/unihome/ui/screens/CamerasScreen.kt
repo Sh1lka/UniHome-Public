@@ -347,7 +347,13 @@ fun CamerasScreen(
             CameraArchiveDialog(
                 camera = cam,
                 haBaseUrl = viewModel.prefs.homeAssistantUrl,
-                onOpenNativeArchive = { eco -> NativeAppLauncher.openEcosystemApp(context, eco) },
+                onOpenNativeArchive = { eco ->
+                    if (eco == Ecosystem.MI_HOME && cam.xiaomiDid.isNotBlank()) {
+                        NativeAppLauncher.openMiHomeDevice(context, cam.xiaomiDid, cam.xiaomiModel)
+                    } else {
+                        NativeAppLauncher.openEcosystemApp(context, eco)
+                    }
+                },
                 onPlayRtspArchive = { archiveRtspUrl ->
                     archiveCamera = null
                     fullscreenSession = FullscreenStreamSession(
