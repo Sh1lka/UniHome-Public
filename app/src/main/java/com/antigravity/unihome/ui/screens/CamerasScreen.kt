@@ -857,12 +857,17 @@ private fun CameraArchiveDialog(
         val n = "${camera.name} ${camera.rtspUrl}".lowercase()
         n.contains("thingino") || n.contains("/ch0") || n.contains("/ch1")
     }
-    val webArchiveUrl = remember(camera, haBaseUrl, cameraIp, isThinginoLike) {
+    val isStockXiaomiCamera = remember(camera, isThinginoLike) {
+        (camera.ecosystem == Ecosystem.MI_HOME || camera.xiaomiDid.isNotBlank()) && !isThinginoLike
+    }
+    val webArchiveUrl = remember(camera, haBaseUrl, cameraIp, isThinginoLike, isStockXiaomiCamera) {
         when {
             isThinginoLike && cameraIp.isNotBlank() -> "http://$cameraIp/sd/"
             camera.ecosystem == Ecosystem.HOME_ASSISTANT && haBaseUrl.isNotBlank() ->
                 "${haBaseUrl.trimEnd('/')}/media-browser"
-            cameraIp.isNotBlank() -> "http://$cameraIp/"
+            isStockXiaomiCamera && haBaseUrl.isNotBlank() ->
+                "${haBaseUrl.trimEnd('/')}/media-browser"
+            !isStockXiaomiCamera && cameraIp.isNotBlank() -> "http://$cameraIp/"
             else -> ""
         }
     }
@@ -896,6 +901,8 @@ private fun CameraArchiveDialog(
                         "Imou Ranger 2 пишет на SD-карту в формат .dav. Можно смотреть архив прямо в плеере по RTSP Playback или открыть приложение Imou Life:"
                     } else if (isThinginoLike) {
                         "Камера Xiaomi Thingino сохраняет обычные MP4/TS-записи на SD-карту и отдаёт их через встроенный веб-сервер:"
+                    } else if (isStockXiaomiCamera) {
+                        "На штатной прошивке Xiaomi (C300) нет встроенного веб-сервера на порту 80 — записи на SD-карте зашифрованы протоколом Mi Home (MISS), поэтому открываются через Mi Home:"
                     } else {
                         "Выберите способ просмотра записей с SD-карты, NVR или облачного архива камеры:"
                     },
@@ -950,7 +957,10 @@ private fun CameraArchiveDialog(
                     ) {
                         Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Открыть архив в ${camera.ecosystem.displayName}", fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isStockXiaomiCamera) "Открыть архив с SD-карты в Mi Home" else "Открыть архив в ${camera.ecosystem.displayName}",
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 

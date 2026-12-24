@@ -737,15 +737,24 @@ class UnifiedHomeRepository(
                 }
             }
             if (isUgoosSetTopBox(nextDev)) {
-                val cfg = prefs.getUgoosBoxConfig(nextDev.uid, allowLegacyFallback = isLegacyDefaultX5Box(nextDev))
-                val cachedBatt = cfg?.cachedBattery
-                val cachedTs = cfg?.updatedSec
-                if (cachedBatt != null && nextDev.battery == null) {
-                    nextDev = nextDev.copy(
-                        battery = cachedBatt,
-                        lastUpdatedSec = cachedTs ?: nextDev.lastUpdatedSec
-                    )
+                val cfg = getUgoosConfigFor(nextDev)
+                val savedCfg = prefs.getUgoosBoxConfig(nextDev.uid, allowLegacyFallback = isLegacyDefaultX5Box(nextDev))
+                val cachedBatt = savedCfg?.cachedBattery
+                val cachedTs = savedCfg?.updatedSec
+                val awake = cfg?.ip?.trim()?.takeIf { it.isNotBlank() }?.let { boxIp ->
+                    ugoos.isBoxAwake(boxIp, cfg.port, prefs.getOrCreateUgoosAdbKeyPair())
                 }
+                nextDev = nextDev.copy(
+                    battery = if (cachedBatt != null && nextDev.battery == null) cachedBatt else nextDev.battery,
+                    lastUpdatedSec = if (cachedBatt != null && nextDev.battery == null) (cachedTs ?: nextDev.lastUpdatedSec) else nextDev.lastUpdatedSec,
+                    isOn = awake ?: nextDev.isOn,
+                    isOnline = if (awake != null) true else nextDev.isOnline,
+                    statusText = when (awake) {
+                        true -> "Включена · ${cfg?.ip}"
+                        false -> "Выключена · ${cfg?.ip}"
+                        null -> nextDev.statusText
+                    }
+                )
             }
             nextDev
         }

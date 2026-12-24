@@ -447,6 +447,24 @@ class UgoosLanConnector {
     ): Result<Unit> = sendKeyEvent(host, port, keyPair, KEY_WAKEUP)
 
     /**
+     * Queries `dumpsys power` over LAN ADB to determine if the TV box is currently awake (`true`),
+     * asleep/dozing (`false`), or unreachable (`null`).
+     */
+    suspend fun isBoxAwake(
+        host: String,
+        port: Int = 5555,
+        keyPair: KeyPair
+    ): Boolean? = withContext(Dispatchers.IO) {
+        val out = runShellCommand(host, port, keyPair, "dumpsys power 2>/dev/null | grep -m1 'mWakefulness='")
+            .getOrNull() ?: return@withContext null
+        when {
+            out.contains("Awake", ignoreCase = true) -> true
+            out.contains("Asleep", ignoreCase = true) || out.contains("Dozing", ignoreCase = true) -> false
+            else -> null
+        }
+    }
+
+    /**
      * Scans the phone's current IPv4 /24 Wi-Fi subnet for Android TV / Ugoos devices listening on TCP 5555.
      * Invoked only when the user explicitly taps «Найти Ugoos в Wi-Fi».
      */
