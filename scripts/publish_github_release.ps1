@@ -1,9 +1,10 @@
 ﻿param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "1.4.5",
     [string]$Owner = "Sh1lka",
     [string]$Repo = "UniHome-Public",
-    [string]$ApkPath = "C:\Antigravity\UniHomePublic\Release\UniHome-Public-v1.0.0.apk",
-    [string]$ReleaseNotes = ""
+    [string]$ApkPath = "",
+    [string]$ReleaseNotes = "",
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -137,13 +138,16 @@ try {
     Write-Output "Created release $tag (id=$($releaseObj.id))"
 }
 
+if ([string]::IsNullOrWhiteSpace($ApkPath)) {
+    $ApkPath = "$repoRoot\app\build\outputs\apk\debug\app-debug.apk"
+}
 if (-not (Test-Path $ApkPath)) {
     throw "APK not found at $ApkPath"
 }
 
-$apkName = [System.IO.Path]::GetFileName($ApkPath)
+$apkName = "UniHome-Public-v$Version.apk"
 foreach ($existingAsset in $releaseObj.assets) {
-    if ($existingAsset.name -eq $apkName) {
+    if ($existingAsset.name -eq $apkName -or $existingAsset.name -like "*.apk") {
         Invoke-RestMethod -Uri "$apiBase/releases/assets/$($existingAsset.id)" -Headers $headers -Method Delete | Out-Null
     }
 }
