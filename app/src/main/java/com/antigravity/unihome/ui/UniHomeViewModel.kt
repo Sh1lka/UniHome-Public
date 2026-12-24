@@ -260,6 +260,9 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
     val state: StateFlow<UniHomeUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            AppUpdater.cleanupCachedApks(app)
+        }
         if (_state.value.speakerSleepTimerRecords.isNotEmpty()) {
             _state.value.speakerSleepTimerRecords.values.forEach { rec ->
                 SpeakerSleepTimerScheduler.schedule(app, rec)

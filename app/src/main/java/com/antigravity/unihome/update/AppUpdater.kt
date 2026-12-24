@@ -139,6 +139,23 @@ object AppUpdater {
         }
     }
 
+    /**
+     * Deletes any previously downloaded `.apk` installers from `cacheDir/updates/` so old updates
+     * do not accumulate and consume device storage after installation.
+     */
+    fun cleanupCachedApks(context: Context) {
+        runCatching {
+            val updatesDir = File(context.cacheDir, "updates")
+            if (updatesDir.exists() && updatesDir.isDirectory) {
+                updatesDir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name.endsWith(".apk", ignoreCase = true)) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun downloadApk(
         context: Context,
         release: AppReleaseInfo,
@@ -149,9 +166,9 @@ object AppUpdater {
             val targetUrl = release.assetApiUrl.ifBlank { release.browserDownloadUrl }
             require(targetUrl.isNotBlank()) { "В релизе ${release.tagName} не найден APK-файл" }
 
+            cleanupCachedApks(context)
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(updatesDir, "UniHome-${release.versionName.ifBlank { "latest" }}.apk")
-            if (outFile.exists()) outFile.delete()
 
             // Step 1: Resolve signed download URL via GitHub Asset API (required for private repos!)
             val initReqBuilder = Request.Builder()
