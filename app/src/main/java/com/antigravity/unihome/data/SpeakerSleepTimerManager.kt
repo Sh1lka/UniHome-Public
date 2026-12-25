@@ -6,8 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import android.webkit.CookieManager
+import com.antigravity.unihome.MainActivity
 import com.antigravity.unihome.UniHomeApplication
 import com.antigravity.unihome.model.DeviceCategory
 import com.antigravity.unihome.model.DeviceSourceBinding
@@ -70,16 +72,30 @@ object SpeakerSleepTimerScheduler {
         val pi = buildPendingIntent(context, record.deviceUid)
         runCatching {
             val triggerAt = record.endAtMs.coerceAtLeast(System.currentTimeMillis() + 1_000L)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            val showIntent = PendingIntent.getActivity(
+                context,
+                90999,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            // setAlarmClock is Android's official user-visible countdown/alarm API:
+            // never deferred by Doze (even on Vivo/Xiaomi) and grants temporary network access when firing!
+            val clockScheduled = runCatching {
+                am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, showIntent), pi)
+                true
+            }.getOrDefault(false)
+            if (!clockScheduled) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (am.canScheduleExactAlarms()) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    } else {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    }
                 } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                 }
-            } else {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
-            Log.i(TAG, "Scheduled sleep timer alarm for [${record.deviceName}] (${record.deviceUid}) at $triggerAt")
+            Log.i(TAG, "Scheduled sleep timer alarm (alarmClock=$clockScheduled) for [${record.deviceName}] (${record.deviceUid}) at $triggerAt")
         }.onFailure { e ->
             Log.w(TAG, "Failed to schedule alarm: ${e.message}")
         }
@@ -121,6 +137,13 @@ class SpeakerSleepTimerReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "UniHome:SleepTimerWakeLock")?.apply {
+                setReferenceCounted(false)
+                acquire(20_000L)
+            }
+        }.getOrNull()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 // Remove expired timer from prefs first so UI won't re-trigger it
@@ -172,6 +195,7 @@ class SpeakerSleepTimerReceiver : BroadcastReceiver() {
             } catch (e: Throwable) {
                 Log.w("UniHomeSleepTimer", "Background sleep timer error: ${e.message}")
             } finally {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
                 pendingResult.finish()
             }
         }

@@ -567,6 +567,8 @@ class UniHomeCoreTest {
 
     @Test
     fun sauresParser_parsesMultiTariffElectricityMeterAndMergesWithYandex() {
+        val recentDt = java.time.LocalDateTime.now().minusHours(2)
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
         val raw = """
             {
               "status": "ok",
@@ -575,7 +577,7 @@ class UniHomeCoreTest {
                   {
                     "sn": "R1-12345",
                     "bat": 92,
-                    "readout_dt": "2026-12-18 18:30:00",
+                    "readout_dt": "$recentDt",
                     "meters": [
                       {
                         "meter_id": 10001,

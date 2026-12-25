@@ -1499,6 +1499,15 @@ class UnifiedHomeRepository(
     ): Result<Unit> {
         val binding = device.bindingFor(Ecosystem.YANDEX)
             ?: return Result.failure(IllegalStateException("Колонка не привязана к Яндексу"))
+        val phrase = if (minutes > 0) {
+            "выключи музыку через $minutes минут"
+        } else {
+            "отмени таймер сна"
+        }
+        val localRes = glagol.sendLocalTextCommand(prefs.yandexToken, webCookies, device, phrase)
+        if (localRes.isSuccess) {
+            return Result.success(Unit)
+        }
         return yandex.sendSpeakerSleepTimerCommand(
             deviceId = binding.externalId,
             minutes = minutes,

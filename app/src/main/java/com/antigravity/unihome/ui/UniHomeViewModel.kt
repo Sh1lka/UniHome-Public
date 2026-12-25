@@ -1563,8 +1563,12 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 val now = System.currentTimeMillis()
                 val expiredUids = timers.filterValues { it <= now }.keys
                 if (expiredUids.isNotEmpty()) {
-                    val expiredRecords = _state.value.speakerSleepTimerRecords.filterKeys { it in expiredUids }
-                    val remainingRecords = _state.value.speakerSleepTimerRecords - expiredUids
+                    // Check persisted records: if SpeakerSleepTimerReceiver already fired in background
+                    // while the phone was locked, it already removed the UID from prefs — don't fire twice!
+                    val persistedRecords = prefs.getSpeakerSleepTimerRecords()
+                    val unhandledExpiredUids = expiredUids.filter { it in persistedRecords }
+                    val expiredRecords = _state.value.speakerSleepTimerRecords.filterKeys { it in unhandledExpiredUids }
+                    val remainingRecords = (_state.value.speakerSleepTimerRecords - expiredUids).filterKeys { it in persistedRecords }
                     prefs.saveSpeakerSleepTimerRecords(remainingRecords)
                     expiredUids.forEach { uid ->
                         SpeakerSleepTimerScheduler.cancel(app, uid)
@@ -1576,7 +1580,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                             timerClockMs = now
                         )
                     }
-                    expiredUids.forEach { uid ->
+                    unhandledExpiredUids.forEach { uid ->
                         val rec = expiredRecords[uid]
                         _state.value.devices.firstOrNull { it.uid == uid }?.let { dev ->
                             if (rec?.actionType == SpeakerSleepTimerRecord.ACTION_TYPE_POWER_OFF ||
