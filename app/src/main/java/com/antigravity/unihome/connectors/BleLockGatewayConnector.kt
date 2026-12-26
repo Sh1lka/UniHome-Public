@@ -79,6 +79,7 @@ data class BleGatewayLockSnapshot(
     val activeAlarm: String = "",
     val activeAlarmSec: Long = 0L,
     val lastPollResult: String = "",
+    val lastDecryptErrDiag: String = "",
     val recentOutdoorEntries: List<LockEntryEvent> = emptyList(),
     val recentEvents: List<BleGatewayEvent> = emptyList()
 )
@@ -184,6 +185,7 @@ object BleLockGatewayParser {
             activeAlarm = o["activeAlarm"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             activeAlarmSec = o["activeAlarmSec"]?.jsonPrimitive?.longOrNull ?: 0L,
             lastPollResult = o["lastPollResult"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            lastDecryptErrDiag = o["lastDecryptErrDiag"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             recentOutdoorEntries = entries,
             recentEvents = events
         )
@@ -367,6 +369,7 @@ class BleLockGatewayConnector {
         model: String,
         name: String,
         beaconKey: String,
+        altBeaconKey: String = "",
         keyNames: Map<Int, String>,
         initialBattery: Int?,
         initialLockState: String?
@@ -388,6 +391,7 @@ class BleLockGatewayConnector {
                 put("model", model.trim())
                 put("name", name.trim())
                 put("beaconKey", beaconKey.trim())
+                if (altBeaconKey.trim().length == 32) put("altBeaconKey", altBeaconKey.trim())
                 put("keyNames", knObj)
                 if (initialBattery != null && initialBattery in 0..100) put("initialBattery", initialBattery)
                 if (!initialLockState.isNullOrBlank()) put("initialLockState", initialLockState)

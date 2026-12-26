@@ -1457,4 +1457,46 @@ class UniHomeCoreTest {
         assertEquals(1797766500L, merged.recentLockEntries[0].timestampSec)
         assertEquals("Гость", merged.recentLockEntries[1].personName)
     }
+
+    @Test
+    fun miBeaconParser_decryptsHasCap1ByteIoAndDualKeyFallback() {
+        val mac = "AA:BB:CC:DD:EE:FF"
+        val macBytes = XiaomiMiBeaconParser.parseMacBytes(mac)!!
+        val macRev = macBytes.reversedArray()
+        val wrongKeyHex = "00112233445566778899aabbccddeeff"
+        val realKeyHex = "fedcba98765432100123456789abcdef"
+        val realKey = XiaomiMiBeaconParser.hexToBytes(realKeyHex)!!
+        val ts = 1798312800L
+        // E30 0x4A14 event: pos=2 (outdoor), method=2 (fingerprint), action=2 (unlock), keyId=501 (0x01F5), ts LE
+        val obj = byteArrayOf(
+            0x14, 0x4A, 0x09,
+            0x02, 0x02, 0x02,
+            0xF5.toByte(), 0x01,
+            (ts and 0xFF).toByte(),
+            ((ts ushr 8) and 0xFF).toByte(),
+            ((ts ushr 16) and 0xFF).toByte(),
+            ((ts ushr 24) and 0xFF).toByte()
+        )
+        // frameCtrl = 0x5578: ver=5, hasObj=1, hasCap=1, hasMac=1, isEncrypted=1
+        val header = byteArrayOf(0x78, 0x55, 0xC4.toByte(), 0x48, 0x09)
+        val capAndIo = byteArrayOf(0x20, 0x00) // hasCap bit 0x20 set -> 1-byte IO cap
+        val extCnt = byteArrayOf(0x11, 0x22, 0x33)
+        val nonce = macRev + byteArrayOf(0xC4.toByte(), 0x48, 0x09) + extCnt
+        val (ct, mic) = XiaomiMiBeaconParser.aes128CcmEncrypt(realKey, nonce, byteArrayOf(0x11), obj)!!
+        val frame = header + macRev + capAndIo + ct + extCnt + mic
+
+        val parsed = XiaomiMiBeaconParser.parseServiceData(
+            serviceData = frame,
+            deviceMac = mac,
+            beaconKeyHex = wrongKeyHex,
+            altBeaconKeyHex = realKeyHex
+        )
+        assertTrue(parsed.isEncrypted)
+        assertTrue(parsed.decryptedOk)
+        assertEquals(501, parsed.keyId)
+        assertEquals(2, parsed.methodCode)
+        assertEquals(2, parsed.actionCode)
+        assertEquals("Отпечаток пальца", parsed.methodLabel)
+        assertEquals(ts, parsed.eventTimestampSec)
+    }
 }

@@ -74,7 +74,8 @@ object XiaomiMiBeaconParser {
     fun parseServiceData(
         serviceData: ByteArray,
         deviceMac: String,
-        beaconKeyHex: String?
+        beaconKeyHex: String?,
+        altBeaconKeyHex: String? = null
     ): MiBeaconTelemetry {
         if (serviceData.size < 5) return MiBeaconTelemetry()
 
@@ -83,6 +84,7 @@ object XiaomiMiBeaconParser {
         val hasMac = (frameCtrl and 0x0010) != 0
         val hasCap = (frameCtrl and 0x0020) != 0
         val hasObj = (frameCtrl and 0x0040) != 0
+        val hasMesh = (frameCtrl and 0x0080) != 0
         val version = (frameCtrl ushr 12) and 0x0F
         val productId = (serviceData[2].toInt() and 0xFF) or ((serviceData[3].toInt() and 0xFF) shl 8)
 
@@ -98,12 +100,13 @@ object XiaomiMiBeaconParser {
             offset += 6
         }
 
+        var capByte = -1
         if (hasCap) {
             if (serviceData.size < offset + 1) return MiBeaconTelemetry(productId, macFromFrame, isEncrypted)
-            val capByte = serviceData[offset].toInt() and 0xFF
+            capByte = serviceData[offset].toInt() and 0xFF
             offset += 1
             if ((capByte and 0x20) != 0) {
-                offset += 2 // IO capability
+                offset += 1 // IO capability is 1 byte (per Bluetooth-Devices/xiaomi-ble & ble_monitor)
             }
         }
 
@@ -111,28 +114,60 @@ object XiaomiMiBeaconParser {
             return MiBeaconTelemetry(productId = productId, macFromFrame = macFromFrame, isEncrypted = isEncrypted)
         }
 
-        val objPayload: ByteArray
+        var objPayload: ByteArray? = null
         var decryptedOk = false
         if (isEncrypted) {
-            if (version < 4 || beaconKeyHex.isNullOrBlank() || macBytes == null || serviceData.size < offset + 9) {
+            if (version < 4 || macBytes == null || serviceData.size < offset + 8) {
                 return MiBeaconTelemetry(productId = productId, macFromFrame = macFromFrame, isEncrypted = true)
             }
-            val keyBytes = hexToBytes(beaconKeyHex) ?: return MiBeaconTelemetry(productId, macFromFrame, true)
-            if (keyBytes.size != 16) return MiBeaconTelemetry(productId, macFromFrame, true)
+            val keysToTry = buildList {
+                beaconKeyHex?.trim()?.takeIf { it.length == 32 }?.let { add(it) }
+                altBeaconKeyHex?.trim()?.takeIf { k ->
+                    k.length == 32 && none { it.equals(k, ignoreCase = true) }
+                }?.let { add(it) }
+            }
+            if (keysToTry.isEmpty()) {
+                return MiBeaconTelemetry(productId = productId, macFromFrame = macFromFrame, isEncrypted = true)
+            }
 
-            // MiBeacon v4/v5 nonce (12B): reversed MAC (6B) + data[2..4] (3B) + extCounter data[len-7..len-5] (3B)
-            val nonce = ByteArray(12)
+            val offsetCandidates = when {
+                hasCap && (capByte and 0x20) != 0 -> intArrayOf(offset, offset + 1, offset - 1)
+                hasCap -> intArrayOf(offset, offset + 1)
+                else -> intArrayOf(offset)
+            }
+            val endCandidates = if (hasMesh) {
+                intArrayOf(serviceData.size, serviceData.size - 2)
+            } else {
+                intArrayOf(serviceData.size)
+            }
             val macRev = macBytes.reversedArray()
-            System.arraycopy(macRev, 0, nonce, 0, 6)
-            System.arraycopy(serviceData, 2, nonce, 6, 3)
-            System.arraycopy(serviceData, serviceData.size - 7, nonce, 9, 3)
 
-            val ciphertext = serviceData.copyOfRange(offset, serviceData.size - 7)
-            val mic = serviceData.copyOfRange(serviceData.size - 4, serviceData.size)
-            val plain = aes128CcmDecrypt(keyBytes, nonce, AAD_MIBEACON, ciphertext, mic)
-                ?: return MiBeaconTelemetry(productId = productId, macFromFrame = macFromFrame, isEncrypted = true)
-            objPayload = plain
-            decryptedOk = true
+            outer@ for (keyHex in keysToTry) {
+                val keyBytes = hexToBytes(keyHex) ?: continue
+                if (keyBytes.size != 16) continue
+                for (endPos in endCandidates) {
+                    if (endPos < 10) continue
+                    val nonce = ByteArray(12)
+                    System.arraycopy(macRev, 0, nonce, 0, 6)
+                    System.arraycopy(serviceData, 2, nonce, 6, 3)
+                    System.arraycopy(serviceData, endPos - 7, nonce, 9, 3)
+                    val mic = serviceData.copyOfRange(endPos - 4, endPos)
+                    for (off in offsetCandidates) {
+                        if (off < 5 || off >= endPos - 7) continue
+                        val ciphertext = serviceData.copyOfRange(off, endPos - 7)
+                        if (ciphertext.isEmpty()) continue
+                        val plain = aes128CcmDecrypt(keyBytes, nonce, AAD_MIBEACON, ciphertext, mic)
+                        if (plain != null) {
+                            objPayload = plain
+                            decryptedOk = true
+                            break@outer
+                        }
+                    }
+                }
+            }
+            if (objPayload == null) {
+                return MiBeaconTelemetry(productId = productId, macFromFrame = macFromFrame, isEncrypted = true)
+            }
         } else {
             objPayload = serviceData.copyOfRange(offset, serviceData.size)
             decryptedOk = true

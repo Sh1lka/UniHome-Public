@@ -592,10 +592,15 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("ble_gw_token", "").orEmpty()
         set(v) = prefs.edit().putString("ble_gw_token", v.trim()).apply()
 
+    var bleGatewayProvisionRev: Int
+        get() = prefs.getInt("ble_gw_prov_rev", 0)
+        set(v) = prefs.edit().putInt("ble_gw_prov_rev", v).apply()
+
     fun clearBleGateway() {
         prefs.edit()
             .remove("ble_gw_url")
             .remove("ble_gw_token")
+            .remove("ble_gw_prov_rev")
             .apply()
     }
 }

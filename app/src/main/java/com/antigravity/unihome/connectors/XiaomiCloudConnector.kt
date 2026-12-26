@@ -302,10 +302,11 @@ class XiaomiCloudConnector {
                             devicesByDid[did] = dev
                         } else {
                             val betterOnline = !existing.isOnline && dev.isOnline
+                            val betterFreshness = (dev.lastUpdatedSec ?: 0L) > (existing.lastUpdatedSec ?: 0L)
                             val betterBattery = existing.battery == null && dev.battery != null
                             val betterEntries = existing.recentLockEntries.isEmpty() && dev.recentLockEntries.isNotEmpty()
                             devicesByDid[did] = when {
-                                betterOnline || betterBattery || betterEntries -> dev.copy(
+                                betterOnline || betterFreshness || betterBattery || betterEntries -> dev.copy(
                                     battery = dev.battery ?: existing.battery,
                                     isOnline = existing.isOnline || dev.isOnline,
                                     recentEventsSec = dev.recentEventsSec.ifEmpty { existing.recentEventsSec },
@@ -401,6 +402,9 @@ class XiaomiCloudConnector {
                 val isOnline = obj["isOnline"]?.jsonPrimitive?.booleanOrNull ?: false
                 val localIp = obj["localip"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val mac = obj["mac"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val pdId = obj["pd_id"]?.jsonPrimitive?.intOrNull
+                    ?: obj["pdid"]?.jsonPrimitive?.intOrNull
+                    ?: if (model.equals("loock.lock.h01lyk", ignoreCase = true)) 18628 else null
                 val (rawHome, room) = didToHome[did] ?: (defaultHomeForXiaomi(name, model) to "Умный дом")
                 val home = HomeLocation.fromRawHomeName(rawHome, Ecosystem.MI_HOME)
                 val category = mapXiaomiCategory(model, name)
@@ -416,12 +420,15 @@ class XiaomiCloudConnector {
                 var lockCloudStatus: String? = null
                 var lockRecentEntries: List<LockEntryEvent> = emptyList()
                 var beaconKey = ""
+                var altBeaconKey = ""
                 var vacuumInfo: XiaomiVacuumStatus? = null
                 var hubLightOn: Boolean? = null
                 var buttonRecentRings: List<Long> = emptyList()
 
                 if (category == DeviceCategory.DOOR_LOCK) {
-                    beaconKey = fetchBleBeaconKey(session, server, did).orEmpty()
+                    val keys = fetchBleBeaconKeys(session, server, did, pdId, model)
+                    beaconKey = keys.first
+                    altBeaconKey = keys.second
                     val cloudLock = fetchDoorLockCloudStatus(session, server, did)
                     lockBattery = cloudLock.battery
                     lockCloudStatus = cloudLock.status
@@ -513,7 +520,9 @@ class XiaomiCloudConnector {
                                     put("mi_server", server)
                                     if (localIp.isNotBlank()) put("local_ip", localIp)
                                     if (mac.isNotBlank()) put("mac", mac)
+                                    if (pdId != null) put("pd_id", pdId.toString())
                                     if (beaconKey.isNotBlank()) put("beaconkey", beaconKey)
+                                    if (altBeaconKey.isNotBlank()) put("alt_beaconkey", altBeaconKey)
                                 }
                             )
                         ),
@@ -534,20 +543,68 @@ class XiaomiCloudConnector {
         }
     }
 
-    private fun fetchBleBeaconKey(
+    private fun fetchSingleBeaconKey(
         session: XiaomiAuthSession,
         server: String,
-        did: String
+        did: String,
+        pdid: Int
     ): String? = runCatching {
         val resp = miCloudRequest(
             session = session,
             server = server,
             path = "/v2/device/blt_get_beaconkey",
-            data = """{"did":"$did","pdid":1}"""
+            data = """{"did":"$did","pdid":$pdid}"""
         )
         resp["result"]?.jsonObject?.get("beaconkey")?.jsonPrimitive?.contentOrNull
+            ?.trim()
             ?.takeIf { it.length == 32 }
     }.getOrNull()
+
+    private fun resolveDevicePdId(
+        session: XiaomiAuthSession,
+        server: String,
+        did: String,
+        pdId: Int?,
+        model: String
+    ): Int? {
+        if (pdId != null && pdId > 1) return pdId
+        if (model.equals("loock.lock.h01lyk", ignoreCase = true)) return 18628
+        return runCatching {
+            val dl = miCloudRequest(
+                session = session,
+                server = server,
+                path = "/home/device_list",
+                data = """{"getVirtualModel":true,"getHuamiDevices":0,"get_split_device":false,"support_smart_home":true}"""
+            )
+            dl["result"]?.jsonObject?.get("list")?.jsonArray
+                ?.mapNotNull { it as? JsonObject }
+                ?.firstOrNull { it["did"]?.jsonPrimitive?.contentOrNull == did }
+                ?.let { it["pd_id"]?.jsonPrimitive?.intOrNull ?: it["pdid"]?.jsonPrimitive?.intOrNull }
+        }.getOrNull()
+    }
+
+    private fun fetchBleBeaconKeys(
+        session: XiaomiAuthSession,
+        server: String,
+        did: String,
+        pdId: Int?,
+        model: String
+    ): Pair<String, String> {
+        val effectivePdId = resolveDevicePdId(session, server, did, pdId, model)
+        return if (effectivePdId != null && effectivePdId > 1) {
+            val kReal = fetchSingleBeaconKey(session, server, did, effectivePdId).orEmpty()
+            val kFallback = fetchSingleBeaconKey(session, server, did, 1).orEmpty()
+            val primary = kReal.ifBlank { kFallback }
+            val alt = if (kReal.isNotBlank() && kFallback.isNotBlank() && !kReal.equals(kFallback, ignoreCase = true)) {
+                kFallback
+            } else {
+                ""
+            }
+            primary to alt
+        } else {
+            fetchSingleBeaconKey(session, server, did, 1).orEmpty() to ""
+        }
+    }
 
     data class XiaomiLockCloudInfo(
         val battery: Int?,
@@ -558,6 +615,7 @@ class XiaomiCloudConnector {
     data class XiaomiLockProvisionBundle(
         val did: String,
         val beaconKey: String,
+        val altBeaconKey: String = "",
         val keyNames: Map<Int, String>,
         val cloudInfo: XiaomiLockCloudInfo
     )
@@ -573,16 +631,21 @@ class XiaomiCloudConnector {
     suspend fun fetchDoorLockProvisionBundle(
         session: XiaomiAuthSession,
         server: String,
-        did: String
+        did: String,
+        pdId: Int? = null,
+        model: String = ""
     ): Result<XiaomiLockProvisionBundle> = withContext(Dispatchers.IO) {
         runCatching {
-            val key = fetchBleBeaconKey(session, server, did)
-                ?: throw IllegalStateException("Mi Cloud не вернул beaconKey для замка (проверьте регион Mi Home)")
+            val (key, altKey) = fetchBleBeaconKeys(session, server, did, pdId, model)
+            if (key.isBlank()) {
+                throw IllegalStateException("Mi Cloud не вернул beaconKey для замка (проверьте регион Mi Home)")
+            }
             val names = fetchLockKeyIdNames(session, server, did)
             val info = fetchDoorLockCloudStatus(session, server, did)
             XiaomiLockProvisionBundle(
                 did = did,
                 beaconKey = key,
+                altBeaconKey = altKey,
                 keyNames = names,
                 cloudInfo = info
             )

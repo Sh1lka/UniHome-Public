@@ -557,9 +557,17 @@ class UnifiedHomeRepository(
         val homeAssistantRes = homeAssistantJob.await()
         val liveSpeakerStates = glagolJob.await()
         val quasarIrCaps = quasarIrJob.await()
-        val bleGatewaySnap = if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) {
+        val hasGwPrefs = prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()
+        var bleGatewaySnap = if (hasGwPrefs) {
             async { bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull() }.await()
         } else null
+        if (!onlyFastTelemetry && hasGwPrefs && bleGatewaySnap != null && bleGatewaySnap!!.configured && prefs.bleGatewayProvisionRev < 2) {
+            val provLock = xiaomiRes?.firstOrNull { it.category == DeviceCategory.DOOR_LOCK }
+            val reProvOk = runCatching { provisionXiaomiLockToGateway(provLock).isSuccess }.getOrDefault(false)
+            if (reProvOk) {
+                bleGatewaySnap = bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull() ?: bleGatewaySnap
+            }
+        }
 
         // Optional silent per-device Ugoos / Android TV BT remote battery refresh
         if (!onlyFastTelemetry) {
@@ -1100,7 +1108,13 @@ class UnifiedHomeRepository(
             return Result.failure(IllegalStateException("Mi Cloud не сообщил MAC-адрес замка"))
         }
 
-        val bundle = xiaomi.fetchDoorLockProvisionBundle(activeSession, server, did).getOrElse {
+        val bundle = xiaomi.fetchDoorLockProvisionBundle(
+            session = activeSession,
+            server = server,
+            did = did,
+            pdId = miBinding.extraParams["pd_id"]?.toIntOrNull(),
+            model = miBinding.model
+        ).getOrElse {
             return Result.failure(it)
         }
         val sentNamesCount = bleGateway.provisionLockKeys(
@@ -1111,11 +1125,13 @@ class UnifiedHomeRepository(
             model = miBinding.model,
             name = lockDev.name,
             beaconKey = bundle.beaconKey,
+            altBeaconKey = bundle.altBeaconKey,
             keyNames = bundle.keyNames,
             initialBattery = bundle.cloudInfo.battery ?: lockDev.battery,
             initialLockState = bundle.cloudInfo.status
         ).getOrElse { return Result.failure(it) }
 
+        prefs.bleGatewayProvisionRev = 2
         return Result.success("Ключи замка переданы на шлюз (имён ключей: $sentNamesCount)")
     }
 
