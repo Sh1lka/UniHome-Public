@@ -1355,4 +1355,106 @@ class UniHomeCoreTest {
         assertTrue(com.antigravity.unihome.connectors.EircSpbParser.isDueForMonthlySubmit(true, 24, "2026-11", cal24))
         assertFalse(com.antigravity.unihome.connectors.EircSpbParser.isDueForMonthlySubmit(true, 24, "2026-12", cal24))
     }
+
+    @Test
+    fun xiaomiMiBeaconParser_decodesE30MiotLockStateBatteryEventsAlarmsAndDoorbell() {
+        val mac = "AA:BB:CC:11:22:33"
+        val keyHex = "00112233445566778899aabbccddeeff"
+        val keyBytes = XiaomiMiBeaconParser.hexToBytes(keyHex)!!
+        val macRev = XiaomiMiBeaconParser.parseMacBytes(mac)!!.reversedArray()
+
+        fun buildFrame(plainObj: ByteArray, cnt: Int): ByteArray {
+            val header = byteArrayOf(0x58, 0x50, 0xC4.toByte(), 0x48, cnt.toByte())
+            val extCnt = byteArrayOf(0x01, 0x02, cnt.toByte())
+            val nonce = ByteArray(12)
+            System.arraycopy(macRev, 0, nonce, 0, 6)
+            System.arraycopy(header, 2, nonce, 6, 3)
+            System.arraycopy(extCnt, 0, nonce, 9, 3)
+            val (cipher, mic) = XiaomiMiBeaconParser.aes128CcmEncrypt(keyBytes, nonce, byteArrayOf(0x11), plainObj)!!
+            return header + macRev + cipher + extCnt + mic
+        }
+
+        val stateBatt = byteArrayOf(0x15, 0x4C, 0x01, 0x40, 0x03, 0x50, 0x01, 79)
+        val p1 = XiaomiMiBeaconParser.parseServiceData(buildFrame(stateBatt, 1), mac, keyHex)
+        assertTrue(p1.decryptedOk)
+        assertEquals(18628, p1.productId)
+        assertTrue(p1.isAjar)
+        assertEquals("Приоткрыта", p1.doorStateText)
+        assertEquals(79, p1.batteryPercent)
+
+        val ts = 1797766436L
+        val evObj = byteArrayOf(
+            0x14, 0x4A, 0x09,
+            0x02, 0x02, 0x02,
+            (501 and 0xFF).toByte(), ((501 ushr 8) and 0xFF).toByte(),
+            (ts and 0xFF).toByte(), ((ts ushr 8) and 0xFF).toByte(), ((ts ushr 16) and 0xFF).toByte(), ((ts ushr 24) and 0xFF).toByte()
+        )
+        val p2 = XiaomiMiBeaconParser.parseServiceData(buildFrame(evObj, 2), mac, keyHex)
+        assertEquals(501, p2.keyId)
+        assertEquals("Отпечаток пальца", p2.methodLabel)
+        assertEquals(ts, p2.eventTimestampSec)
+        assertEquals("Открыт", p2.lockStateText)
+
+        val alarmObj = byteArrayOf(
+            0x07, 0x4A, 0x05,
+            (ts and 0xFF).toByte(), ((ts ushr 8) and 0xFF).toByte(), ((ts ushr 16) and 0xFF).toByte(), ((ts ushr 24) and 0xFF).toByte(),
+            0x03
+        )
+        val p3 = XiaomiMiBeaconParser.parseServiceData(buildFrame(alarmObj, 3), mac, keyHex)
+        assertEquals(3, p3.alarmCode)
+        assertTrue(p3.alarmText?.contains("отпечаток") == true)
+
+        val bellObj = byteArrayOf(
+            0x06, 0x56, 0x04,
+            (ts and 0xFF).toByte(), ((ts ushr 8) and 0xFF).toByte(), ((ts ushr 16) and 0xFF).toByte(), ((ts ushr 24) and 0xFF).toByte()
+        )
+        val p4 = XiaomiMiBeaconParser.parseServiceData(buildFrame(bellObj, 4), mac, keyHex)
+        assertEquals(ts, p4.doorbellTimestampSec)
+    }
+
+    @Test
+    fun bleLockGatewayParser_normalizesUrlParsesSnapshotAndMergesLiveEntriesIntoDoorLock() {
+        assertEquals("http://192.168.1.50:8788", com.antigravity.unihome.connectors.BleLockGatewayParser.normalizeBaseUrl("192.168.1.50"))
+        assertEquals("http://192.168.1.50:9000", com.antigravity.unihome.connectors.BleLockGatewayParser.normalizeBaseUrl("http://192.168.1.50:9000/"))
+
+        val json = """
+            {
+              "ok": true,
+              "configured": true,
+              "scannerActive": true,
+              "batteryPercent": 88,
+              "lockState": "Закрыт",
+              "packetsFromLock": 12,
+              "activeAlarm": "Дверь неплотно закрыта",
+              "lastSeenSec": 1797766500,
+              "recentOutdoorEntries": [
+                {"personName": "Владелец", "methodLabel": "Отпечаток пальца", "timestampSec": 1797766500, "keyId": 501}
+              ]
+            }
+        """.trimIndent()
+        val snap = com.antigravity.unihome.connectors.BleLockGatewayParser.parseStatus(json)
+        assertNotNull(snap)
+        assertTrue(snap!!.configured)
+        assertEquals(88, snap.batteryPercent)
+
+        val baseLock = UnifiedDevice(
+            uid = "xiaomi_lock_1",
+            name = "Smart Door Lock E30",
+            home = HomeLocation.DEFAULT,
+            room = "Коридор",
+            category = DeviceCategory.DOOR_LOCK,
+            primarySource = Ecosystem.MI_HOME,
+            recentLockEntries = listOf(
+                LockEntryEvent("Владелец", "Отпечаток пальца", 1797766450L, 501), // same burst (<120s)
+                LockEntryEvent("Гость", "Пароль", 1797760000L, 502)
+            )
+        )
+        val merged = com.antigravity.unihome.connectors.BleLockGatewayParser.mergeGatewayIntoLockDevice(baseLock, snap)
+        assertTrue(merged.isOnline)
+        assertEquals(88, merged.battery)
+        assertEquals("Дверь неплотно закрыта", merged.faultMessage)
+        assertEquals(2, merged.recentLockEntries.size)
+        assertEquals(1797766500L, merged.recentLockEntries[0].timestampSec)
+        assertEquals("Гость", merged.recentLockEntries[1].personName)
+    }
 }

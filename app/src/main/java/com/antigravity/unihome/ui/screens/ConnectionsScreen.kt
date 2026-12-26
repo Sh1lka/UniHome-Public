@@ -128,6 +128,10 @@ fun ConnectionsScreen(
     var haUrl by remember { mutableStateOf(prefs.homeAssistantUrl) }
     var haToken by remember { mutableStateOf(prefs.homeAssistantToken) }
 
+    // Local LAN BLE Lock Gateway state
+    var bleGwUrl by remember { mutableStateOf(prefs.bleGatewayUrl) }
+    var bleGwPin by remember { mutableStateOf("") }
+
     var familyPin by remember { mutableStateOf("") }
     var showUpdateAdvanced by remember { mutableStateOf(false) }
     var updateRepo by remember { mutableStateOf(prefs.githubUpdateRepo) }
@@ -746,6 +750,132 @@ fun ConnectionsScreen(
                             Text("Найденные Xiaomi BLE рядом:", color = AccentEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             state.discoveredBle.forEach { ble ->
                                 Text("• ${ble.name} (${ble.address}) RSSI ${ble.rssi} dBm", color = TextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = BorderSubtle)
+                    Spacer(Modifier.height(8.dp))
+
+                    Text(
+                        text = "BLE-шлюз замка Xiaomi (LAN)",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Пассивный приём статуса, заряда, входов и тревог E30 по локальному Wi-Fi — не мешает Mi Home на основном телефоне.",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            onClick = { viewModel.scanBleGateways() },
+                            enabled = !state.isScanningBleGateway,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (state.isScanningBleGateway) "Поиск шлюза..." else "Найти шлюз в Wi-Fi",
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    if (state.discoveredBleGateways.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.discoveredBleGateways.forEach { gw ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = SurfaceElevated,
+                                    border = BorderStroke(1.dp, BorderSubtle),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(gw.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("${gw.baseUrl} • пакетов замка: ${gw.matchingLockPackets}", color = TextSecondary, fontSize = 11.sp)
+                                        }
+                                        Button(
+                                            onClick = { bleGwUrl = gw.baseUrl },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                                        ) {
+                                            Text("Выбрать", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!state.bleGatewayPaired) {
+                        OutlinedTextField(
+                            value = bleGwUrl,
+                            onValueChange = { bleGwUrl = it },
+                            label = { Text("IP или URL шлюза (например, http://192.168.1.100:8788)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = bleGwPin,
+                            onValueChange = { bleGwPin = it.filter { ch -> ch.isDigit() }.take(6) },
+                            label = { Text("6-значный PIN с экрана шлюза") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                viewModel.pairBleGateway(bleGwUrl, bleGwPin)
+                                bleGwPin = ""
+                            },
+                            enabled = !state.isPairingBleGateway && bleGwUrl.isNotBlank() && bleGwPin.length == 6,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                        ) {
+                            Text(
+                                if (state.isPairingBleGateway) "Привязка..." else "Привязать по PIN",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    } else {
+                        if (state.bleGatewayStatusText.isNotBlank()) {
+                            Text(
+                                text = state.bleGatewayStatusText,
+                                color = if (state.bleGatewayStatusText.startsWith("⚠")) AccentAmber else AccentEmerald,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Button(
+                            onClick = { viewModel.provisionLockToBleGateway() },
+                            enabled = !state.isProvisioningBleGateway,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF04131E))
+                        ) {
+                            Text(
+                                if (state.isProvisioningBleGateway) "Передаю ключи..." else "Передать ключи замка E30 на шлюз",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { viewModel.testBleGateway() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Проверить связь", fontSize = 12.sp)
+                            }
+                            TextButton(onClick = {
+                                bleGwUrl = ""
+                                bleGwPin = ""
+                                viewModel.disconnectBleGateway()
+                            }) {
+                                Text("Отключить", color = AccentCoral, fontSize = 12.sp)
                             }
                         }
                     }

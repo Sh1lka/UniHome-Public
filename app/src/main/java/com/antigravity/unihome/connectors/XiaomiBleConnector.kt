@@ -41,7 +41,17 @@ data class MiBeaconTelemetry(
     val decryptedOk: Boolean = false,
     val batteryPercent: Int? = null,
     val doorStateText: String? = null,
-    val lockStateText: String? = null
+    val lockStateText: String? = null,
+    val keyId: Int? = null,
+    val methodCode: Int? = null,
+    val methodLabel: String? = null,
+    val actionCode: Int? = null,
+    val positionCode: Int? = null,
+    val eventTimestampSec: Long? = null,
+    val alarmCode: Int? = null,
+    val alarmText: String? = null,
+    val doorbellTimestampSec: Long? = null,
+    val isAjar: Boolean = false
 )
 
 data class BleLockSyncResult(
@@ -131,6 +141,16 @@ object XiaomiMiBeaconParser {
         var battery: Int? = null
         var doorState: String? = null
         var lockState: String? = null
+        var keyId: Int? = null
+        var methodCode: Int? = null
+        var methodLabel: String? = null
+        var actionCode: Int? = null
+        var positionCode: Int? = null
+        var eventTimestampSec: Long? = null
+        var alarmCode: Int? = null
+        var alarmText: String? = null
+        var doorbellTimestampSec: Long? = null
+        var isAjar = false
 
         var idx = 0
         while (idx + 3 <= objPayload.size) {
@@ -142,10 +162,98 @@ object XiaomiMiBeaconParser {
             idx += objLen
 
             when (objId) {
-                0x100A, 0x4803 -> { // Battery percentage (0..100)
+                0x100A, 0x4803, 0x5003 -> { // Battery percentage (0..100), incl. E30 0x5003 (4.p.1003)
                     if (v.isNotEmpty()) {
                         val b = v[0].toInt() and 0xFF
                         if (b in 0..100) battery = b
+                    }
+                }
+                0x4C15 -> { // E30 Door/Lock state (3.p.1021)
+                    if (v.isNotEmpty()) {
+                        val s = v[0].toInt() and 0xFF
+                        when {
+                            (s and 0x40) != 0 -> {
+                                lockState = "Не закрыта"
+                                doorState = "Приоткрыта"
+                                isAjar = true
+                            }
+                            (s and 0x20) != 0 -> {
+                                lockState = "Открыт"
+                                doorState = "Открыт"
+                                isAjar = false
+                            }
+                            (s and 0x10) != 0 -> {
+                                lockState = "Закрыт"
+                                doorState = "Дверь закрыта"
+                                isAjar = false
+                            }
+                            s == 0 -> {
+                                lockState = "Открыт"
+                                doorState = "Дверь открыта"
+                                isAjar = false
+                            }
+                            s == 1 -> {
+                                lockState = "Закрыт"
+                                doorState = "Дверь закрыта"
+                                isAjar = false
+                            }
+                            s == 2 -> {
+                                lockState = "Не закрыта"
+                                doorState = "Приоткрыта"
+                                isAjar = true
+                            }
+                        }
+                    }
+                }
+                0x4A14 -> { // E30 Lock Event (2.e.1020) — 9 bytes
+                    if (v.size >= 9) {
+                        positionCode = v[0].toInt() and 0xFF
+                        methodCode = v[1].toInt() and 0xFF
+                        methodLabel = mapE30Method(methodCode!!)
+                        actionCode = v[2].toInt() and 0xFF
+                        keyId = (v[3].toInt() and 0xFF) or ((v[4].toInt() and 0xFF) shl 8)
+                        val ts = ((v[5].toLong() and 0xFFL)) or
+                            ((v[6].toLong() and 0xFFL) shl 8) or
+                            ((v[7].toLong() and 0xFFL) shl 16) or
+                            ((v[8].toLong() and 0xFFL) shl 24)
+                        if (ts > 1_500_000_000L) eventTimestampSec = ts
+                        lockState = when (actionCode) {
+                            1, 3 -> {
+                                isAjar = false
+                                "Закрыт"
+                            }
+                            2 -> "Открыт"
+                            8 -> "Режим «Вне дома»"
+                            else -> lockState
+                        }
+                        if (methodCode == 12) {
+                            alarmCode = 12
+                            alarmText = "ТРЕВОГА: открытие под принуждением!"
+                        }
+                    }
+                }
+                0x4A07 -> { // E30 Exception / Alarm (2.e.1007) — 5 bytes
+                    if (v.size >= 5) {
+                        val ts = ((v[0].toLong() and 0xFFL)) or
+                            ((v[1].toLong() and 0xFFL) shl 8) or
+                            ((v[2].toLong() and 0xFFL) shl 16) or
+                            ((v[3].toLong() and 0xFFL) shl 24)
+                        if (ts > 1_500_000_000L) eventTimestampSec = ts
+                        alarmCode = v[4].toInt() and 0xFF
+                        alarmText = mapE30Alarm(alarmCode!!)
+                        if (alarmCode == 23 || alarmCode == 24) {
+                            isAjar = true
+                            doorState = "Приоткрыта"
+                        }
+                    }
+                }
+                0x5606 -> { // E30 Doorbell (5.e.1006) — 4 bytes
+                    if (v.size >= 4) {
+                        val ts = ((v[0].toLong() and 0xFFL)) or
+                            ((v[1].toLong() and 0xFFL) shl 8) or
+                            ((v[2].toLong() and 0xFFL) shl 16) or
+                            ((v[3].toLong() and 0xFFL) shl 24)
+                        if (ts > 1_500_000_000L) doorbellTimestampSec = ts
                     }
                 }
                 0x100E -> { // Lock state
@@ -163,10 +271,19 @@ object XiaomiMiBeaconParser {
                         doorState = when (v[0].toInt() and 0xFF) {
                             0 -> "Дверь открыта"
                             1 -> "Дверь закрыта"
-                            2 -> "Дверь не закрыта"
+                            2 -> {
+                                isAjar = true
+                                "Дверь не закрыта"
+                            }
                             3 -> "Стук в дверь"
-                            4 -> "Тревога взлома"
-                            5 -> "Оставлена открытой"
+                            4 -> {
+                                alarmText = "Тревога взлома двери"
+                                "Тревога взлома"
+                            }
+                            5 -> {
+                                isAjar = true
+                                "Оставлена открытой"
+                            }
                             else -> null
                         }
                     }
@@ -197,8 +314,57 @@ object XiaomiMiBeaconParser {
             decryptedOk = decryptedOk,
             batteryPercent = battery,
             doorStateText = doorState,
-            lockStateText = lockState
+            lockStateText = lockState,
+            keyId = keyId,
+            methodCode = methodCode,
+            methodLabel = methodLabel,
+            actionCode = actionCode,
+            positionCode = positionCode,
+            eventTimestampSec = eventTimestampSec,
+            alarmCode = alarmCode,
+            alarmText = alarmText,
+            doorbellTimestampSec = doorbellTimestampSec,
+            isAjar = isAjar
         )
+    }
+
+    fun mapE30Method(code: Int): String = when (code) {
+        1 -> "Телефон (Bluetooth)"
+        2 -> "Отпечаток пальца"
+        3 -> "Пароль"
+        4 -> "NFC"
+        5 -> "Лицо"
+        8 -> "Механический ключ"
+        9 -> "Одноразовый пароль"
+        10 -> "Периодический пароль"
+        11 -> "HomeKit"
+        12 -> "Под принуждением (ТРЕВОГА!)"
+        13 -> "Двойная проверка"
+        14 -> "Вертушка изнутри"
+        15 -> "Вручную"
+        16 -> "Автозапирание"
+        20 -> "Пользователь"
+        else -> "Метод #$code"
+    }
+
+    fun mapE30Alarm(code: Int): String = when (code) {
+        1 -> "Много неудачных попыток открытия"
+        2 -> "Многократный неверный пароль"
+        3 -> "Многократный неверный отпечаток"
+        4 -> "Многократный неверный NFC"
+        8 -> "Неверный механический ключ"
+        9 -> "Попытка взлома / повреждение замка"
+        10 -> "Не удалось запереть замок"
+        11 -> "Открытие изнутри в режиме охраны"
+        12 -> "Сброс настроек замка"
+        13 -> "Посторонний предмет в замке"
+        14 -> "Ключ не вынут из замка"
+        19 -> "Низкий заряд батареи (<10%)"
+        20 -> "Критический заряд батареи (<5%)"
+        23 -> "Дверь оставлена открытой"
+        24 -> "Дверь неплотно закрыта"
+        25 -> "Силовое вскрытие двери"
+        else -> "Тревога замка (код $code)"
     }
 
     /**

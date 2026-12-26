@@ -5,7 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.antigravity.unihome.BuildConfig
 import com.antigravity.unihome.UniHomeApplication
+import com.antigravity.unihome.connectors.BleGatewayEvent
+import com.antigravity.unihome.connectors.BleLockGatewayParser
 import com.antigravity.unihome.connectors.BleSmartDevice
+import com.antigravity.unihome.connectors.DiscoveredBleGateway
 import com.antigravity.unihome.connectors.DiscoveredGoogleHomeDevice
 import com.antigravity.unihome.connectors.DiscoveredHomeAssistantServer
 import com.antigravity.unihome.connectors.DiscoveredHonorDevice
@@ -107,6 +110,15 @@ data class UniHomeUiState(
     // Home Assistant discovery
     val isScanningHomeAssistant: Boolean = false,
     val discoveredHomeAssistant: List<DiscoveredHomeAssistantServer> = emptyList(),
+    // Local LAN BLE Lock Gateway (E30BleGateway)
+    val bleGatewayUrl: String = "",
+    val bleGatewayPaired: Boolean = false,
+    val bleGatewayStatusText: String = "",
+    val isScanningBleGateway: Boolean = false,
+    val isPairingBleGateway: Boolean = false,
+    val isProvisioningBleGateway: Boolean = false,
+    val discoveredBleGateways: List<DiscoveredBleGateway> = emptyList(),
+    val bleGatewayRecentEvents: List<BleGatewayEvent> = emptyList(),
     // First-launch Onboarding Wizard
     val onboardingCompleted: Boolean = true,
     // ЕИРЦ СПб (ikus.pesc.ru) Monthly Auto-Submit of SAURES T1/T2 Readings
@@ -248,6 +260,9 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                 ugoosConfigsByUid = prefs.getUgoosBoxConfigs(),
                 googleHomeDevices = prefs.getGoogleHomeDevices(),
                 honorDevices = prefs.getHonorDevices(),
+                bleGatewayUrl = prefs.bleGatewayUrl,
+                bleGatewayPaired = prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank(),
+                bleGatewayStatusText = if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) "Привязан к ${prefs.bleGatewayUrl}" else "",
                 onboardingCompleted = prefs.onboardingCompleted,
                 eircAccountNumber = prefs.eircAccountNumber,
                 eircAutoSubmitEnabled = prefs.eircAutoSubmitEnabled,
@@ -2423,14 +2438,56 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshXiaomiLocksViaBle(silent: Boolean = false) {
         if (_state.value.isSyncingBleLock) return
+        val locks = _state.value.devices.filter { it.category == DeviceCategory.DOOR_LOCK }
+        if (locks.isEmpty()) return
+
+        // Prefer local LAN BLE Gateway when configured — never blocks Mi Home on main phone!
+        if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) {
+            viewModelScope.launch {
+                _state.update { it.copy(isSyncingBleLock = true) }
+                val snapRes = repo.bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken)
+                val initialSnap = snapRes.getOrNull()
+                val snap = if (!silent && initialSnap != null && initialSnap.configured && initialSnap.batteryPercent == null) {
+                    repo.bleGateway.requestActiveBatteryPoll(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull() ?: initialSnap
+                } else initialSnap
+                if (snap != null && snap.configured) {
+                    _state.update { st ->
+                        val updatedList = st.devices.map { d ->
+                            if (d.category == DeviceCategory.DOOR_LOCK) {
+                                val m = BleLockGatewayParser.mergeGatewayIntoLockDevice(d, snap)
+                                prefs.saveCachedLockTelemetry(m.uid, m.battery, m.statusText)
+                                m
+                            } else d
+                        }
+                        st.copy(
+                            isSyncingBleLock = false,
+                            bleGatewayRecentEvents = snap.recentEvents,
+                            bleGatewayStatusText = formatGatewaySummary(snap),
+                            devices = updatedList,
+                            activeDeviceDetail = st.activeDeviceDetail?.let { act -> updatedList.firstOrNull { it.uid == act.uid } },
+                            toastMessage = if (!silent) "Статус замка обновлён через BLE-шлюз" else st.toastMessage
+                        )
+                    }
+                    return@launch
+                }
+                _state.update { it.copy(isSyncingBleLock = false) }
+                if (!silent) {
+                    val msg = when {
+                        snap != null && !snap.configured -> "Шлюз привязан, но ключи E30 ещё не переданы (нажмите «Передать ключи замка»)"
+                        else -> "BLE-шлюз недоступен по Wi-Fi (${snapRes.exceptionOrNull()?.message ?: "проверьте шлюз"})"
+                    }
+                    _state.update { it.copy(toastMessage = msg) }
+                }
+            }
+            return
+        }
+
         if (!app.bleConnector.hasBluetoothPermissions()) {
             if (!silent) {
                 _state.update { it.copy(toastMessage = "Разрешите доступ к «Устройствам поблизости» (Bluetooth) в настройках") }
             }
             return
         }
-        val locks = _state.value.devices.filter { it.category == DeviceCategory.DOOR_LOCK }
-        if (locks.isEmpty()) return
 
         viewModelScope.launch {
             _state.update { it.copy(isSyncingBleLock = true) }
@@ -2747,6 +2804,148 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
         prefs.homeAssistantToken = cleanToken
         _state.update { it.copy(toastMessage = "Home Assistant сохранён, синхронизирую...") }
         syncAll()
+    }
+
+    fun scanBleGateways() {
+        viewModelScope.launch {
+            _state.update { it.copy(isScanningBleGateway = true, discoveredBleGateways = emptyList()) }
+            val found = repo.bleGateway.discoverLocalGateways(app)
+            _state.update {
+                it.copy(
+                    isScanningBleGateway = false,
+                    discoveredBleGateways = found,
+                    toastMessage = if (found.isEmpty()) {
+                        "BLE-шлюз в Wi-Fi не найден (укажите IP:8788 вручную)"
+                    } else {
+                        "Найдено BLE-шлюзов: ${found.size}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun pairBleGateway(rawUrl: String, pin: String) {
+        val baseUrl = BleLockGatewayParser.normalizeBaseUrl(rawUrl)
+        if (baseUrl.isBlank()) {
+            _state.update { it.copy(toastMessage = "Укажите IP-адрес шлюза") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isPairingBleGateway = true) }
+            val pairRes = repo.bleGateway.pairWithPin(baseUrl, pin)
+            pairRes.fold(
+                onSuccess = { token ->
+                    prefs.bleGatewayUrl = baseUrl
+                    prefs.bleGatewayToken = token
+                    _state.update {
+                        it.copy(
+                            isPairingBleGateway = false,
+                            bleGatewayUrl = baseUrl,
+                            bleGatewayPaired = true,
+                            bleGatewayStatusText = "Привязан к $baseUrl — передаю ключи замка...",
+                            toastMessage = "BLE-шлюз привязан!"
+                        )
+                    }
+                    if (prefs.xiaomiServiceToken.isNotBlank() || prefs.xiaomiPassToken.isNotBlank()) {
+                        provisionLockToBleGateway()
+                    } else {
+                        testBleGateway()
+                    }
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            isPairingBleGateway = false,
+                            toastMessage = err.message ?: "Не удалось привязать BLE-шлюз"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun testBleGateway() {
+        val url = prefs.bleGatewayUrl
+        val token = prefs.bleGatewayToken
+        if (url.isBlank() || token.isBlank()) return
+        viewModelScope.launch {
+            repo.bleGateway.fetchLockStatus(url, token).fold(
+                onSuccess = { snap ->
+                    val summary = formatGatewaySummary(snap)
+                    _state.update {
+                        it.copy(
+                            bleGatewayStatusText = summary,
+                            bleGatewayRecentEvents = snap.recentEvents,
+                            toastMessage = summary
+                        )
+                    }
+                    syncAll(silent = true, onlyFastTelemetry = true)
+                },
+                onFailure = { err ->
+                    _state.update {
+                        it.copy(
+                            bleGatewayStatusText = "Нет связи со шлюзом: ${err.message}",
+                            toastMessage = "BLE-шлюз недоступен: ${err.message}"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun provisionLockToBleGateway(targetLock: UnifiedDevice? = null) {
+        if (_state.value.isProvisioningBleGateway) return
+        viewModelScope.launch {
+            _state.update { it.copy(isProvisioningBleGateway = true) }
+            repo.provisionXiaomiLockToGateway(targetLock).fold(
+                onSuccess = { msg ->
+                    _state.update {
+                        it.copy(
+                            isProvisioningBleGateway = false,
+                            bleGatewayStatusText = msg,
+                            toastMessage = msg
+                        )
+                    }
+                    delay(1_200L)
+                    testBleGateway()
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Ошибка передачи ключей замка"
+                    _state.update {
+                        it.copy(
+                            isProvisioningBleGateway = false,
+                            bleGatewayStatusText = "⚠ $msg",
+                            toastMessage = msg
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun disconnectBleGateway() {
+        prefs.clearBleGateway()
+        _state.update {
+            it.copy(
+                bleGatewayUrl = "",
+                bleGatewayPaired = false,
+                bleGatewayStatusText = "",
+                bleGatewayRecentEvents = emptyList(),
+                toastMessage = "BLE-шлюз отключён"
+            )
+        }
+    }
+
+    private fun formatGatewaySummary(snap: com.antigravity.unihome.connectors.BleGatewayLockSnapshot): String = buildString {
+        if (!snap.configured) {
+            append("Привязан • ждёт ключи E30 (${snap.packetsFromLock} пак.)")
+        } else {
+            append(if (snap.scannerActive) "Онлайн" else "Пауза BT")
+            append(" • ${snap.maskedMac}")
+            snap.batteryPercent?.let { append(" • 🔋$it%") }
+            append(" • пак. ${snap.packetsFromLock}/${snap.packetsDecrypted}")
+            if (snap.activeAlarm.isNotBlank()) append(" • ⚠ ${snap.activeAlarm}")
+        }
     }
 
     fun logoutHomeAssistant() {

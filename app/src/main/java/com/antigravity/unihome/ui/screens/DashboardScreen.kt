@@ -1052,6 +1052,8 @@ fun DashboardScreen(
                 roomsByHome = availableRoomsForHome,
                 isSyncingBleLock = state.isSyncingBleLock,
                 isRefreshingLockHistory = state.isRefreshingLockHistory,
+                bleGatewayPaired = state.bleGatewayPaired,
+                isProvisioningBleGateway = state.isProvisioningBleGateway,
                 sleepTimerRemainingSec = detailTimerSec,
                 ugoosIp = boxCfg?.ip.orEmpty(),
                 ugoosRemoteName = boxCfg?.remoteName?.ifBlank { "BT-пульт" } ?: "BT-пульт",
@@ -1086,6 +1088,7 @@ fun DashboardScreen(
                 },
                 onSyncLockBle = { viewModel.refreshXiaomiLocksViaBle(silent = false) },
                 onRefreshLockHistory = { viewModel.refreshDoorLockHistory(detailDevice, manual = true) },
+                onProvisionLockGateway = { viewModel.provisionLockToBleGateway(detailDevice) },
                 onSpeakerStop = { viewModel.stopSpeakerPlayback(detailDevice) },
                 onSpeakerMediaAction = { act -> viewModel.controlSpeakerMedia(detailDevice, act) },
                 onSpeakerSetVolume = { lvl -> viewModel.setSpeakerVolume(detailDevice, lvl) },
@@ -2062,6 +2065,8 @@ private fun DeviceDetailSheetContent(
     roomsByHome: Map<HomeLocation, List<String>>,
     isSyncingBleLock: Boolean,
     isRefreshingLockHistory: Boolean = false,
+    bleGatewayPaired: Boolean = false,
+    isProvisioningBleGateway: Boolean = false,
     sleepTimerRemainingSec: Long? = null,
     ugoosIp: String = "",
     ugoosRemoteName: String = "UR02 (Bluetooth)",
@@ -2086,6 +2091,7 @@ private fun DeviceDetailSheetContent(
     onMoveTo: (HomeLocation, String) -> Unit,
     onSyncLockBle: () -> Unit,
     onRefreshLockHistory: () -> Unit = {},
+    onProvisionLockGateway: () -> Unit = {},
     onSpeakerStop: () -> Unit = {},
     onSpeakerMediaAction: (String) -> Unit = {},
     onSpeakerSetVolume: (Int) -> Unit = {},
@@ -2635,7 +2641,38 @@ private fun DeviceDetailSheetContent(
                         } else {
                             Icon(Icons.AutoMirrored.Rounded.BluetoothSearching, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Обновить статус и батарею по BT", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (bleGatewayPaired) "Обновить через BLE-шлюз" else "Обновить статус и батарею по BT",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (!device.faultMessage.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AccentCoral.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, AccentCoral.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "⚠ ${device.faultMessage}",
+                                color = AccentCoral,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    if (bleGatewayPaired) {
+                        OutlinedButton(
+                            onClick = onProvisionLockGateway,
+                            enabled = !isProvisioningBleGateway,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (isProvisioningBleGateway) "Передаю ключи..." else "LAN BLE-шлюз: обновить ключи E30",
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }

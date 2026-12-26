@@ -58,7 +58,10 @@ data class FamilyProfilePayload(
     // Private GitHub updater settings
     val githubUpdateRepo: String = "",
     val githubUpdateToken: String = "",
-    val autoUpdateEnabled: Boolean = true
+    val autoUpdateEnabled: Boolean = true,
+    // Local LAN BLE Lock Gateway
+    val bleGatewayUrl: String = "",
+    val bleGatewayToken: String = ""
 )
 
 /**
@@ -158,7 +161,9 @@ object FamilyProfileManager {
             deduplicationEnabled = prefs.deduplicationEnabled,
             githubUpdateRepo = prefs.githubUpdateRepo,
             githubUpdateToken = prefs.githubUpdateToken,
-            autoUpdateEnabled = prefs.autoUpdateEnabled
+            autoUpdateEnabled = prefs.autoUpdateEnabled,
+            bleGatewayUrl = prefs.bleGatewayUrl,
+            bleGatewayToken = prefs.bleGatewayToken
         )
         return encrypt(payload, pin)
     }
@@ -222,6 +227,8 @@ object FamilyProfileManager {
         if (p.githubUpdateRepo.isNotBlank()) prefs.githubUpdateRepo = p.githubUpdateRepo
         if (p.githubUpdateToken.isNotBlank()) prefs.githubUpdateToken = p.githubUpdateToken
         prefs.autoUpdateEnabled = p.autoUpdateEnabled
+        if (p.bleGatewayUrl.isNotBlank()) prefs.bleGatewayUrl = p.bleGatewayUrl
+        if (p.bleGatewayToken.isNotBlank()) prefs.bleGatewayToken = p.bleGatewayToken
 
         return restoredAccounts
     }

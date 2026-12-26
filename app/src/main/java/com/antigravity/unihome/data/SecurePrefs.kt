@@ -582,4 +582,20 @@ class SecurePrefs(context: Context) {
             .remove("ha_access_token")
             .apply()
     }
+
+    // --- Local LAN BLE Lock Gateway (e.g., Honor 10 running E30BleGateway) ---
+    var bleGatewayUrl: String
+        get() = prefs.getString("ble_gw_url", "").orEmpty()
+        set(v) = prefs.edit().putString("ble_gw_url", v.trim()).apply()
+
+    var bleGatewayToken: String
+        get() = prefs.getString("ble_gw_token", "").orEmpty()
+        set(v) = prefs.edit().putString("ble_gw_token", v.trim()).apply()
+
+    fun clearBleGateway() {
+        prefs.edit()
+            .remove("ble_gw_url")
+            .remove("ble_gw_token")
+            .apply()
+    }
 }

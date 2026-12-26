@@ -26,7 +26,8 @@ class UnifiedHomeRepository(
     val eirc: EircSpbConnector = EircSpbConnector(),
     val googleHome: GoogleHomeConnector = GoogleHomeConnector(),
     val honorChoice: HonorChoiceConnector = HonorChoiceConnector(),
-    val homeAssistant: HomeAssistantConnector = HomeAssistantConnector()
+    val homeAssistant: HomeAssistantConnector = HomeAssistantConnector(),
+    val bleGateway: BleLockGatewayConnector = BleLockGatewayConnector()
 ) {
     @Volatile private var cachedXiaomiDevices: List<UnifiedDevice>? = null
     @Volatile private var cachedXiaomiStatus: ConnectorStatus? = null
@@ -556,6 +557,9 @@ class UnifiedHomeRepository(
         val homeAssistantRes = homeAssistantJob.await()
         val liveSpeakerStates = glagolJob.await()
         val quasarIrCaps = quasarIrJob.await()
+        val bleGatewaySnap = if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) {
+            async { bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull() }.await()
+        } else null
 
         // Optional silent per-device Ugoos / Android TV BT remote battery refresh
         if (!onlyFastTelemetry) {
@@ -759,6 +763,10 @@ class UnifiedHomeRepository(
                             null -> nextDev.statusText
                         }
                     )
+                }
+                if (bleGatewaySnap != null && bleGatewaySnap.configured && nextDev.category == DeviceCategory.DOOR_LOCK) {
+                    nextDev = BleLockGatewayParser.mergeGatewayIntoLockDevice(nextDev, bleGatewaySnap)
+                    prefs.saveCachedLockTelemetry(nextDev.uid, nextDev.battery, nextDev.statusText)
                 }
                 nextDev
             }
@@ -1011,8 +1019,16 @@ class UnifiedHomeRepository(
             ?: return Result.failure(IllegalStateException("Нет активной сессии Mi Home"))
 
         val info = xiaomi.fetchSingleDoorLockCloudInfo(activeSession, server, did).getOrElse { err ->
-            return Result.failure(err)
+            val gwOnly = if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) {
+                bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull()
+                    ?.takeIf { it.configured }
+                    ?.let { BleLockGatewayParser.mergeGatewayIntoLockDevice(device, it) }
+            } else null
+            return if (gwOnly != null) Result.success(gwOnly) else Result.failure(err)
         }
+        val gwSnap = if (prefs.bleGatewayUrl.isNotBlank() && prefs.bleGatewayToken.isNotBlank()) {
+            bleGateway.fetchLockStatus(prefs.bleGatewayUrl, prefs.bleGatewayToken).getOrNull()
+        } else null
         val effectiveBatt = info.battery ?: device.battery
         if (effectiveBatt != null) {
             prefs.saveCachedLockTelemetry(device.uid, effectiveBatt, info.status)
@@ -1023,12 +1039,17 @@ class UnifiedHomeRepository(
             effectiveBatt?.let { append(" • 🔋$it%") }
             append(" [$regionUpper]")
         }
-        val updated = device.copy(
+        val cloudMerged = device.copy(
             battery = effectiveBatt,
             statusText = updatedStatus,
             recentLockEntries = info.recentEntries.ifEmpty { device.recentLockEntries },
             lastUpdatedSec = info.recentEntries.firstOrNull()?.timestampSec ?: device.lastUpdatedSec
         )
+        val updated = if (gwSnap != null && gwSnap.configured) {
+            BleLockGatewayParser.mergeGatewayIntoLockDevice(cloudMerged, gwSnap).also {
+                prefs.saveCachedLockTelemetry(it.uid, it.battery, it.statusText)
+            }
+        } else cloudMerged
         // Sync updated lock into cachedXiaomiDevices so 12s fast telemetry ticks keep fresh entries
         cachedXiaomiDevices = cachedXiaomiDevices?.map { cached ->
             if (cached.uid == updated.uid || cached.bindingFor(Ecosystem.MI_HOME)?.externalId == did) {
@@ -1041,6 +1062,61 @@ class UnifiedHomeRepository(
             } else cached
         }
         return Result.success(updated)
+    }
+
+    suspend fun provisionXiaomiLockToGateway(targetLock: UnifiedDevice? = null): Result<String> {
+        val gwUrl = prefs.bleGatewayUrl
+        val gwToken = prefs.bleGatewayToken
+        if (gwUrl.isBlank() || gwToken.isBlank()) {
+            return Result.failure(IllegalStateException("Сначала привяжите BLE-шлюз по PIN"))
+        }
+        var session = if (prefs.xiaomiUserId.isNotBlank() && prefs.xiaomiServiceToken.isNotBlank() && prefs.xiaomiSsecurity.isNotBlank()) {
+            XiaomiAuthSession(prefs.xiaomiUserId, prefs.xiaomiServiceToken, prefs.xiaomiSsecurity, prefs.xiaomiPassToken)
+        } else null
+        if (session == null && prefs.xiaomiUserId.isNotBlank() && prefs.xiaomiPassToken.isNotBlank()) {
+            xiaomi.loginWithPassToken(prefs.xiaomiUserId, prefs.xiaomiPassToken, prefs.xiaomiDeviceId)
+                .onSuccess { s ->
+                    prefs.xiaomiUserId = s.userId
+                    prefs.xiaomiServiceToken = s.serviceToken
+                    prefs.xiaomiSsecurity = s.ssecurity
+                    session = s
+                }
+        }
+        val activeSession = session
+            ?: return Result.failure(IllegalStateException("Сначала войдите в аккаунт Xiaomi ID"))
+
+        val lockDev = targetLock
+            ?: cachedXiaomiDevices?.firstOrNull { it.category == DeviceCategory.DOOR_LOCK }
+            ?: xiaomi.fetchDevicesMultiRegion(activeSession, prefs.getXiaomiRegions())
+                .devices.firstOrNull { it.category == DeviceCategory.DOOR_LOCK }
+            ?: return Result.failure(IllegalStateException("Умный замок Xiaomi не найден в аккаунте Mi Home"))
+
+        val miBinding = lockDev.bindingFor(Ecosystem.MI_HOME)
+            ?: return Result.failure(IllegalStateException("У замка отсутствует привязка Mi Home"))
+        val did = miBinding.externalId
+        val server = miBinding.extraParams["mi_server"].orEmpty().ifBlank { prefs.xiaomiServer.ifBlank { "ru" } }
+        val mac = miBinding.extraParams["mac"].orEmpty()
+        if (mac.replace(":", "").length != 12) {
+            return Result.failure(IllegalStateException("Mi Cloud не сообщил MAC-адрес замка"))
+        }
+
+        val bundle = xiaomi.fetchDoorLockProvisionBundle(activeSession, server, did).getOrElse {
+            return Result.failure(it)
+        }
+        val sentNamesCount = bleGateway.provisionLockKeys(
+            rawBaseUrl = gwUrl,
+            token = gwToken,
+            mac = mac,
+            did = did,
+            model = miBinding.model,
+            name = lockDev.name,
+            beaconKey = bundle.beaconKey,
+            keyNames = bundle.keyNames,
+            initialBattery = bundle.cloudInfo.battery ?: lockDev.battery,
+            initialLockState = bundle.cloudInfo.status
+        ).getOrElse { return Result.failure(it) }
+
+        return Result.success("Ключи замка переданы на шлюз (имён ключей: $sentNamesCount)")
     }
 
     suspend fun toggleSwitchChannel(

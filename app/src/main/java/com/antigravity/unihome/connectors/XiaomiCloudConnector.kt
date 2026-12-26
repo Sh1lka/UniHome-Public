@@ -555,12 +555,38 @@ class XiaomiCloudConnector {
         val recentEntries: List<LockEntryEvent>
     )
 
+    data class XiaomiLockProvisionBundle(
+        val did: String,
+        val beaconKey: String,
+        val keyNames: Map<Int, String>,
+        val cloudInfo: XiaomiLockCloudInfo
+    )
+
     suspend fun fetchSingleDoorLockCloudInfo(
         session: XiaomiAuthSession,
         server: String,
         did: String
     ): Result<XiaomiLockCloudInfo> = withContext(Dispatchers.IO) {
         runCatching { fetchDoorLockCloudStatus(session, server, did) }
+    }
+
+    suspend fun fetchDoorLockProvisionBundle(
+        session: XiaomiAuthSession,
+        server: String,
+        did: String
+    ): Result<XiaomiLockProvisionBundle> = withContext(Dispatchers.IO) {
+        runCatching {
+            val key = fetchBleBeaconKey(session, server, did)
+                ?: throw IllegalStateException("Mi Cloud не вернул beaconKey для замка (проверьте регион Mi Home)")
+            val names = fetchLockKeyIdNames(session, server, did)
+            val info = fetchDoorLockCloudStatus(session, server, did)
+            XiaomiLockProvisionBundle(
+                did = did,
+                beaconKey = key,
+                keyNames = names,
+                cloudInfo = info
+            )
+        }
     }
 
     /**
@@ -1613,7 +1639,10 @@ object XiaomiLockHistoryParser {
         6 -> "Временный пароль"
         7 -> "Одноразовый пароль"
         8 -> "Двойная проверка"
-        9 -> "Изнутри"
+        9 -> "Одноразовый пароль"
+        10 -> "Периодический пароль"
+        12 -> "Под принуждением (ТРЕВОГА!)"
+        14 -> "Изнутри"
         else -> "Ключ"
     }
 
