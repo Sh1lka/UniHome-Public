@@ -2649,7 +2649,7 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                     localIp = cleanIp,
                     port = probed?.port ?: 8008,
                     modelName = probed?.modelName ?: "Google Home",
-                    category = category
+                    category = probed?.category ?: category
                 )
             )
             prefs.saveGoogleHomeDevices(current)

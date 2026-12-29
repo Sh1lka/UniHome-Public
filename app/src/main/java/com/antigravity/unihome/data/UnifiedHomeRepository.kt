@@ -1426,6 +1426,11 @@ class UnifiedHomeRepository(
             combined.contains("tvbox") ||
             combined.contains("mi box") ||
             combined.contains("ми бокс") ||
+            combined.contains("mitv") ||
+            combined.contains("mi tv") ||
+            combined.contains("stick") ||
+            combined.contains("shield") ||
+            combined.contains("chromecast") ||
             combined.contains("tv_box")
         if (explicitBoxName) return true
         return dev.category == DeviceCategory.TV && combined.contains("box")
