@@ -436,7 +436,9 @@ class UgoosLanConnector {
         port: Int = 5555,
         keyPair: KeyPair
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val cmd = "input keyevent $KEY_SLEEP; sleep 1; if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then input keyevent $KEY_POWER; fi"
+        // Send KEY_SLEEP first; on Mi TV Stick / Android TV sticks Wi-Fi drops immediately on sleep,
+        // so run the fallback KEY_POWER check detached in background to avoid socket timeout on disconnect.
+        val cmd = "input keyevent $KEY_SLEEP && (sleep 1; if dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake'; then input keyevent $KEY_POWER; fi) >/dev/null 2>&1 &"
         runShellCommand(host, port, keyPair, cmd).map { Unit }
     }
 
