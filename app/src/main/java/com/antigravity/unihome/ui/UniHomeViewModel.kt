@@ -1533,6 +1533,15 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             }
+        } else if (repo.isUgoosSetTopBox(device)) {
+            viewModelScope.launch {
+                val boxRes = repo.scheduleBoxSleepTimer(device, minutes)
+                if (boxRes.isSuccess) {
+                    _state.update {
+                        it.copy(toastMessage = "Таймер на $minutes мин запущен прямо на «${device.name}»")
+                    }
+                }
+            }
         }
     }
 
@@ -1565,6 +1574,10 @@ class UniHomeViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 val cookies = readYandexWebCookies()
                 repo.sendSpeakerSleepTimerNative(device, 0, cookies)
+            }
+        } else if (repo.isUgoosSetTopBox(device)) {
+            viewModelScope.launch {
+                repo.cancelBoxSleepTimer(device)
             }
         }
     }

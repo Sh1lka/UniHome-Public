@@ -442,6 +442,32 @@ class UgoosLanConnector {
         runShellCommand(host, port, keyPair, cmd).map { Unit }
     }
 
+    /**
+     * Schedules a detached background sleep timer directly on the TV box/stick itself so it fires
+     * reliably even if the phone is locked or restricted by OS battery/Doze policies.
+     */
+    suspend fun scheduleBoxSleepTimer(
+        host: String,
+        port: Int = 5555,
+        keyPair: KeyPair,
+        minutes: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val sec = (minutes.coerceAtLeast(1)) * 60
+        val cmd = "if [ -f /data/local/tmp/unihome_sleep.pid ]; then kill \$(cat /data/local/tmp/unihome_sleep.pid) 2>/dev/null; fi; " +
+            "(sleep $sec; rm -f /data/local/tmp/unihome_sleep.pid; input keyevent $KEY_SLEEP) </dev/null >/dev/null 2>&1 & " +
+            "echo \$! > /data/local/tmp/unihome_sleep.pid"
+        runShellCommand(host, port, keyPair, cmd).map { Unit }
+    }
+
+    suspend fun cancelBoxSleepTimer(
+        host: String,
+        port: Int = 5555,
+        keyPair: KeyPair
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cmd = "if [ -f /data/local/tmp/unihome_sleep.pid ]; then kill \$(cat /data/local/tmp/unihome_sleep.pid) 2>/dev/null; rm -f /data/local/tmp/unihome_sleep.pid; fi"
+        runShellCommand(host, port, keyPair, cmd).map { Unit }
+    }
+
     suspend fun wakeUp(
         host: String,
         port: Int = 5555,

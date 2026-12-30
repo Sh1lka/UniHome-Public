@@ -1483,6 +1483,20 @@ class UnifiedHomeRepository(
             .map { "$title: $label" }
     }
 
+    suspend fun scheduleBoxSleepTimer(device: UnifiedDevice, minutes: Int): Result<Unit> {
+        val cfg = if (isUgoosSetTopBox(device)) getUgoosConfigFor(device) else null
+        val ip = cfg?.ip.orEmpty().trim()
+        if (ip.isBlank()) return Result.failure(IllegalStateException("No box IP"))
+        return ugoos.scheduleBoxSleepTimer(ip, cfg!!.port, prefs.getOrCreateUgoosAdbKeyPair(), minutes)
+    }
+
+    suspend fun cancelBoxSleepTimer(device: UnifiedDevice): Result<Unit> {
+        val cfg = if (isUgoosSetTopBox(device)) getUgoosConfigFor(device) else null
+        val ip = cfg?.ip.orEmpty().trim()
+        if (ip.isBlank()) return Result.failure(IllegalStateException("No box IP"))
+        return ugoos.cancelBoxSleepTimer(ip, cfg!!.port, prefs.getOrCreateUgoosAdbKeyPair())
+    }
+
     suspend fun setDevicePowerExplicit(
         device: UnifiedDevice,
         turnOn: Boolean,
