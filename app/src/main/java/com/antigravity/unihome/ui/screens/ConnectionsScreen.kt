@@ -1567,7 +1567,7 @@ fun ConnectionsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Сервер Synology / NAS 24/7 и Мост Gemini",
+                                    "Свой сервер 24/7 (Docker / NAS) и Мост Gemini",
                                     color = TextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
@@ -1575,11 +1575,11 @@ fun ConnectionsScreen(
                                 Text(
                                     "Режим телефона: ${
                                         when (synMode) {
-                                            "always" -> "работа через сервер 24/7 (LAN / HTTPS)"
-                                            "auto" -> "гибрид (локально + сервер)"
-                                            else -> "только локально без сервера"
+                                            "always" -> "через свой сервер 24/7 (LAN / HTTPS)"
+                                            "auto" -> "гибрид (локально + свой сервер)"
+                                            else -> "обычный (напрямую, без сервера)"
                                         }
-                                    }\nМост на этом телефоне: $bridgeUrl",
+                                    }\nЛокальный мост на этом телефоне: $bridgeUrl",
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -1601,7 +1601,7 @@ fun ConnectionsScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                            listOf("always" to "Сервер 24/7", "auto" to "Гибрид", "off" to "Локально").forEach { (modeKey, modeTitle) ->
+                            listOf("off" to "Как обычно", "always" to "Свой сервер", "auto" to "Гибрид").forEach { (modeKey, modeTitle) ->
                                 FilterChip(
                                     selected = synMode == modeKey,
                                     onClick = {

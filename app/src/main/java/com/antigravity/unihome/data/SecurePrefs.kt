@@ -621,8 +621,8 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString("synology_external_url", "").orEmpty()
         set(v) = prefs.edit().putString("synology_external_url", v.trim()).apply()
 
-    /** "always" = run via NAS 24/7, "auto" = fallback & sync, "off" = local only */
+    /** "always" = run via user's NAS/Docker server 24/7, "auto" = fallback & sync, "off" = local only (default) */
     var synologyMode: String
-        get() = prefs.getString("synology_mode", "auto").orEmpty().ifBlank { "auto" }
+        get() = prefs.getString("synology_mode", "off").orEmpty().ifBlank { "off" }
         set(v) = prefs.edit().putString("synology_mode", v.trim()).apply()
 }
