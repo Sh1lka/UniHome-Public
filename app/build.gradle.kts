@@ -25,8 +25,8 @@ android {
         applicationId = "com.unihome.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 30
-        versionName = "1.5.5"
+        versionCode = 31
+        versionName = "1.5.6"
 
         buildConfigField("String", "DEFAULT_UPDATE_REPO", "\"$defaultUpdateRepo\"")
         buildConfigField("String", "DEFAULT_UPDATE_TOKEN", "\"\"")

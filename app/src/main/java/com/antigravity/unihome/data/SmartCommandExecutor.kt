@@ -51,6 +51,13 @@ class SmartCommandExecutor(private val repository: UnifiedHomeRepository) {
             d.targetTemperature?.let { obj.put("targetTemp", it.roundToInt()) }
             d.humidity?.let { obj.put("humidity", it.roundToInt()) }
             d.brightness?.let { obj.put("brightness", it) }
+            if (d.channels.isNotEmpty()) {
+                val chArr = JSONArray()
+                d.channels.forEach { ch ->
+                    chArr.put(JSONObject().put("code", ch.code).put("label", ch.label).put("isOn", ch.isOn))
+                }
+                obj.put("channels", chArr)
+            }
             if (d.statusText.isNotBlank()) obj.put("status", d.statusText)
             devArr.put(obj)
         }
@@ -83,6 +90,32 @@ class SmartCommandExecutor(private val repository: UnifiedHomeRepository) {
         val devices = allDevices.filter { !it.isDemoPlaceholder }
 
         val homeFilter = homeHint?.trim()?.takeIf { it.isNotBlank() }?.let { norm(it) }
+
+        val matchedChannels = findMatchingChannels(tgt, devices, homeFilter)
+        if (matchedChannels.isNotEmpty() && (act == "turn_on" || act == "on" || act == "turn_off" || act == "off" || act == "status")) {
+            if (act == "status") {
+                val msg = matchedChannels.take(6).joinToString("; ") { (d, ch) ->
+                    "${ch.label} (${d.name}, ${d.room}): ${if (ch.isOn) "включено" else "выключено"}"
+                }
+                return@runBlocking CommandExecutionResult(true, msg, matchedChannels.map { it.second.label })
+            }
+            val turnOn = (act == "turn_on" || act == "on")
+            val okLabels = mutableListOf<String>()
+            val errMsgs = mutableListOf<String>()
+            for ((dev, ch) in matchedChannels.take(4)) {
+                val res = repository.toggleSwitchChannel(dev, ch, turnOn)
+                res.fold(
+                    onSuccess = { okLabels.add(ch.label) },
+                    onFailure = { errMsgs.add("${ch.label}: ${it.message}") }
+                )
+            }
+            val verb = if (turnOn) "Включил" else "Выключил"
+            return@runBlocking if (okLabels.isNotEmpty()) {
+                CommandExecutionResult(true, "$verb: ${okLabels.joinToString(", ")}", okLabels)
+            } else {
+                CommandExecutionResult(false, errMsgs.joinToString("; "))
+            }
+        }
 
         if (act == "run_scenario" || act == "scenario") {
             val scen = findBestScenario(tgt, allScenarios)
@@ -208,6 +241,40 @@ class SmartCommandExecutor(private val repository: UnifiedHomeRepository) {
 
     private fun detectHomeFilter(text: String): HomeLocation? {
         return null
+    }
+
+    private fun findMatchingChannels(
+        query: String,
+        devices: List<UnifiedDevice>,
+        homeFilter: String?
+    ): List<Pair<UnifiedDevice, com.antigravity.unihome.model.SwitchChannel>> {
+        val pool = if (!homeFilter.isNullOrBlank()) {
+            devices.filter { norm(it.home.displayName).contains(homeFilter) || homeFilter.contains(norm(it.home.displayName)) }.ifEmpty { devices }
+        } else devices
+        val scored = mutableListOf<Pair<Pair<UnifiedDevice, com.antigravity.unihome.model.SwitchChannel>, Int>>()
+        for (d in pool) {
+            if (d.channels.isEmpty()) continue
+            val dRoom = norm(d.room)
+            for (ch in d.channels) {
+                val lbl = norm(ch.label)
+                if (lbl.isBlank()) continue
+                var score = 0
+                if (lbl == query) score += 130
+                else if (lbl.length >= 3 && (query.contains(lbl) || lbl.contains(query))) score += 80
+                else score += tokenOverlapScore(query, lbl) * 35
+
+                if (score > 0 && dRoom.isNotBlank() && (query.contains(dRoom) || tokenOverlapScore(query, dRoom) > 0)) {
+                    score += 30
+                }
+                if (score >= 45) {
+                    scored.add((d to ch) to score)
+                }
+            }
+        }
+        if (scored.isEmpty()) return emptyList()
+        scored.sortByDescending { it.second }
+        val top = scored.first().second
+        return scored.filter { it.second >= top - 15 }.map { it.first }
     }
 
     private fun findBestScenario(query: String, scenarios: List<SmartScenario>): SmartScenario? {
