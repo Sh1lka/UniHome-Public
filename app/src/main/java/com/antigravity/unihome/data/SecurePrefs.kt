@@ -604,7 +604,7 @@ class SecurePrefs(context: Context) {
             .apply()
     }
 
-    // --- AuraDesk / Gemini Voice Smart-Home Bridge (port 8788) ---
+    // --- AuraDesk / Gemini Voice Smart-Home Bridge & Synology/NAS 24/7 Server ---
     var auraBridgeEnabled: Boolean
         get() = prefs.getBoolean("aura_bridge_enabled", true)
         set(v) = prefs.edit().putBoolean("aura_bridge_enabled", v).apply()
@@ -616,4 +616,13 @@ class SecurePrefs(context: Context) {
     var synologyBridgeUrl: String
         get() = prefs.getString("synology_bridge_url", "").orEmpty()
         set(v) = prefs.edit().putString("synology_bridge_url", v.trim()).apply()
+
+    var synologyExternalUrl: String
+        get() = prefs.getString("synology_external_url", "").orEmpty()
+        set(v) = prefs.edit().putString("synology_external_url", v.trim()).apply()
+
+    /** "always" = run via NAS 24/7, "auto" = fallback & sync, "off" = local only */
+    var synologyMode: String
+        get() = prefs.getString("synology_mode", "auto").orEmpty().ifBlank { "auto" }
+        set(v) = prefs.edit().putString("synology_mode", v.trim()).apply()
 }

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1536,14 +1537,18 @@ fun ConnectionsScreen(
                 }
             }
 
-            // 7. GEMINI / AURADESK VOICE BRIDGE
+            // 7. NAS 24/7 SERVER & GEMINI / AURADESK VOICE BRIDGE
             item {
+                val scope = rememberCoroutineScope()
                 var bridgeEnabled by remember { mutableStateOf(prefs.auraBridgeEnabled) }
                 var bridgeToken by remember { mutableStateOf(prefs.auraBridgeToken) }
                 var synologyUrl by remember { mutableStateOf(prefs.synologyBridgeUrl) }
+                var synologyExtUrl by remember { mutableStateOf(prefs.synologyExternalUrl) }
+                var synMode by remember { mutableStateOf(prefs.synologyMode) }
                 var synologySyncStatus by remember { mutableStateOf("") }
                 val localIp = remember { com.antigravity.unihome.data.UniHomeBridgeServer.getLocalIpv4() ?: "127.0.0.1" }
                 val bridgeUrl = "http://$localIp:8788"
+                val app = context.applicationContext as com.antigravity.unihome.UniHomeApplication
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -1562,13 +1567,19 @@ fun ConnectionsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Мост для Gemini / AuraDesk",
+                                    "Сервер Synology / NAS 24/7 и Мост Gemini",
                                     color = TextPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    "Локальный мост на телефоне: $bridgeUrl",
+                                    "Режим телефона: ${
+                                        when (synMode) {
+                                            "always" -> "работа через сервер 24/7 (LAN / HTTPS)"
+                                            "auto" -> "гибрид (локально + сервер)"
+                                            else -> "только локально без сервера"
+                                        }
+                                    }\nМост на этом телефоне: $bridgeUrl",
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
@@ -1578,7 +1589,6 @@ fun ConnectionsScreen(
                                 onCheckedChange = { enabled ->
                                     bridgeEnabled = enabled
                                     prefs.auraBridgeEnabled = enabled
-                                    val app = context.applicationContext as com.antigravity.unihome.UniHomeApplication
                                     if (enabled) {
                                         app.bridgeServer.start()
                                         com.antigravity.unihome.data.UniHomeBridgeService.ensureStarted(context)
@@ -1589,17 +1599,38 @@ fun ConnectionsScreen(
                                 }
                             )
                         }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf("always" to "Сервер 24/7", "auto" to "Гибрид", "off" to "Локально").forEach { (modeKey, modeTitle) ->
+                                FilterChip(
+                                    selected = synMode == modeKey,
+                                    onClick = {
+                                        synMode = modeKey
+                                        prefs.synologyMode = modeKey
+                                    },
+                                    label = { Text(modeTitle, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+
                         OutlinedTextField(
-                            value = bridgeToken,
-                            onValueChange = { bridgeToken = it },
-                            label = { Text("PIN / Токен доступа (необязательно)") },
+                            value = synologyUrl,
+                            onValueChange = { synologyUrl = it },
+                            label = { Text("Локальный адрес NAS (напр. http://192.168.1.X:8788)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
-                            value = synologyUrl,
-                            onValueChange = { synologyUrl = it },
-                            label = { Text("Сервер Synology / NAS 24/7 (напр. http://192.168.1.X:8788)") },
+                            value = synologyExtUrl,
+                            onValueChange = { synologyExtUrl = it },
+                            label = { Text("Внешний HTTPS-адрес (напр. https://your-nas:5222/unihome)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = bridgeToken,
+                            onValueChange = { bridgeToken = it },
+                            label = { Text("PIN / Токен доступа (необязательно)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -1611,67 +1642,97 @@ fun ConnectionsScreen(
                                 onClick = {
                                     prefs.auraBridgeToken = bridgeToken
                                     prefs.synologyBridgeUrl = synologyUrl
-                                    Toast.makeText(context, "Настройки моста сохранены", Toast.LENGTH_SHORT).show()
+                                    prefs.synologyExternalUrl = synologyExtUrl
+                                    prefs.synologyMode = synMode
+                                    Toast.makeText(context, "Настройки сервера сохранены", Toast.LENGTH_SHORT).show()
+                                    viewModel.syncAll()
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
                             ) {
                                 Text("Сохранить")
                             }
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.auraBridgeToken = bridgeToken
+                                    prefs.synologyBridgeUrl = synologyUrl
+                                    prefs.synologyExternalUrl = synologyExtUrl
+                                    synologySyncStatus = "Проверка связи с сервером…"
+                                    scope.launch {
+                                        val res = app.repository.synology.ping(synologyUrl, synologyExtUrl, bridgeToken)
+                                        synologySyncStatus = res.fold(
+                                            onSuccess = { p ->
+                                                val via = if (p.isExternal) "внешний HTTPS" else "локально LAN"
+                                                "✓ Онлайн ($via): ${p.devicesCount} устр., ${p.scenariosCount} сцен. · Яндекс ${if (p.hasYandex) "✓" else "—"} · Tuya ${if (p.hasTuya) "✓" else "—"}"
+                                            },
+                                            onFailure = { "⚠ ${it.message}" }
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("Проверить")
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
-                                    val targetUrl = synologyUrl.trim().trimEnd('/')
-                                    if (targetUrl.isBlank()) {
-                                        synologySyncStatus = "Укажите адрес сервера (http://IP:8788)"
-                                        return@Button
-                                    }
-                                    prefs.synologyBridgeUrl = targetUrl
+                                    prefs.auraBridgeToken = bridgeToken
+                                    prefs.synologyBridgeUrl = synologyUrl
+                                    prefs.synologyExternalUrl = synologyExtUrl
                                     synologySyncStatus = "Отправка токенов и устройств на сервер…"
-                                    Thread {
-                                        try {
-                                            val app = context.applicationContext as com.antigravity.unihome.UniHomeApplication
-                                            val summary = com.antigravity.unihome.data.SmartCommandExecutor(app.repository).getDevicesSummaryJson()
-                                            val payload = org.json.JSONObject()
-                                                .put("yandexToken", prefs.yandexToken)
-                                                .put("bridgeToken", bridgeToken.trim())
-                                                .put("cachedDevices", summary.optJSONArray("devices"))
-                                                .put("cachedScenarios", summary.optJSONArray("scenarios"))
-                                            prefs.getTuyaSharingSession()?.let { ts ->
-                                                payload.put("tuyaSession", org.json.JSONObject()
-                                                    .put("userCode", ts.userCode)
-                                                    .put("endpoint", ts.endpoint)
-                                                    .put("terminalId", ts.terminalId)
-                                                    .put("uid", ts.uid)
-                                                    .put("accessToken", ts.accessToken)
-                                                    .put("refreshToken", ts.refreshToken)
-                                                    .put("expireAtMs", ts.expireAtMs)
-                                                    .put("username", ts.username)
-                                                )
-                                            }
-                                            val conn = (java.net.URL("$targetUrl/api/unihome/sync-config").openConnection() as java.net.HttpURLConnection).apply {
-                                                requestMethod = "POST"
-                                                connectTimeout = 5000
-                                                readTimeout = 12000
-                                                doOutput = true
-                                                setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                                                if (bridgeToken.isNotBlank()) setRequestProperty("X-UniHome-Token", bridgeToken.trim())
-                                            }
-                                            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-                                            val code = conn.responseCode
-                                            val respTxt = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.readText().orEmpty()
-                                            val msg = try { org.json.JSONObject(respTxt).optString("message", respTxt) } catch (_: Exception) { "HTTP $code" }
-                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                                synologySyncStatus = if (code in 200..299) "✓ $msg" else "⚠ $msg"
-                                            }
-                                        } catch (e: Exception) {
-                                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                                synologySyncStatus = "⚠ Ошибка связи с сервером: ${e.message}"
-                                            }
+                                    scope.launch {
+                                        val summary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            com.antigravity.unihome.data.SmartCommandExecutor(app.repository).getDevicesSummaryJson()
                                         }
-                                    }.start()
+                                        val payload = org.json.JSONObject()
+                                            .put("yandexToken", prefs.yandexToken)
+                                            .put("bridgeToken", bridgeToken.trim())
+                                            .put("cachedDevices", summary.optJSONArray("devices"))
+                                            .put("cachedScenarios", summary.optJSONArray("scenarios"))
+                                        prefs.getTuyaSharingSession()?.let { ts ->
+                                            payload.put("tuyaSession", org.json.JSONObject()
+                                                .put("userCode", ts.userCode)
+                                                .put("endpoint", ts.endpoint)
+                                                .put("terminalId", ts.terminalId)
+                                                .put("uid", ts.uid)
+                                                .put("accessToken", ts.accessToken)
+                                                .put("refreshToken", ts.refreshToken)
+                                                .put("expireAtMs", ts.expireAtMs)
+                                                .put("username", ts.username)
+                                            )
+                                        }
+                                        val res = app.repository.synology.pushConfigSync(synologyUrl, synologyExtUrl, bridgeToken, payload)
+                                        synologySyncStatus = res.fold(
+                                            onSuccess = { "✓ $it" },
+                                            onFailure = { "⚠ ${it.message}" }
+                                        )
+                                    }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentEmerald, contentColor = Color(0xFF041C13))
                             ) {
                                 Text("☁ На сервер")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.auraBridgeToken = bridgeToken
+                                    prefs.synologyBridgeUrl = synologyUrl
+                                    prefs.synologyExternalUrl = synologyExtUrl
+                                    synologySyncStatus = "Загрузка ключей и устройств с сервера…"
+                                    scope.launch {
+                                        val res = app.repository.synology.pullConfig(synologyUrl, synologyExtUrl, bridgeToken)
+                                        res.fold(
+                                            onSuccess = { b ->
+                                                if (b.yandexToken.isNotBlank()) prefs.yandexToken = b.yandexToken
+                                                b.tuyaSession?.let { prefs.saveTuyaSharingSession(it) }
+                                                prefs.synologyMode = synMode
+                                                synologySyncStatus = "✓ Загружено с сервера: Яндекс ${if (b.yandexToken.isNotBlank()) "✓" else "—"}, Tuya ${if (b.tuyaSession != null) "✓" else "—"} (${b.devicesCount} устр.)"
+                                                viewModel.syncAll()
+                                            },
+                                            onFailure = { synologySyncStatus = "⚠ ${it.message}" }
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("⬇ С сервера")
                             }
                         }
                     }

@@ -113,6 +113,19 @@ def _aes_gcm_encrypt(plain_json: str, secret: str) -> str:
     return base64.b64encode(nonce).decode("ascii") + base64.b64encode(ct).decode("ascii")
 
 
+def _aes_gcm_decrypt(cipher_b64: str, secret: str) -> str:
+    if not HAS_CRYPTO:
+        raise RuntimeError("Python package 'cryptography' is required for Tuya Sharing")
+    raw = base64.b64decode(cipher_b64)
+    if len(raw) <= 12:
+        raise RuntimeError("Tuya encdata слишком короткий")
+    nonce = raw[:12]
+    ct = raw[12:]
+    aes = AESGCM(secret.encode("utf-8"))
+    plain = aes.decrypt(nonce, ct, None)
+    return plain.decode("utf-8")
+
+
 def _tuya_request(session: dict, method: str, path: str, params=None, body=None):
     rid = str(uuid.uuid4())
     sid = ""
@@ -152,6 +165,13 @@ def _tuya_request(session: dict, method: str, path: str, params=None, body=None)
     _, root = http_json(url, method=method, headers=headers, body_obj=wrapped_body, timeout=12)
     if not root.get("success"):
         raise RuntimeError(f"Tuya ({root.get('code')}): {root.get('msg', 'error')}")
+    enc_res = root.get("result")
+    if isinstance(enc_res, str) and enc_res:
+        plain = _aes_gcm_decrypt(enc_res, secret)
+        try:
+            root["result"] = json.loads(plain)
+        except Exception:
+            root["result"] = plain
     return root
 
 
@@ -493,12 +513,41 @@ def tuya_command(cfg: dict, tuya_id: str, code: str, value):
     )
 
 
-def execute_command(action: str, target: str, value=None, home_hint=None):
+def _toggle_single_channel(cfg: dict, pool: list, d: dict, ch: dict, turn_on: bool):
+    tuya_id = d.get("tuyaId") or re.sub(r"^(tuya_|multigang_)", "", str(d.get("uid", "")))
+    errs = []
+    if tuya_id and cfg.get("tuyaSession"):
+        try:
+            tuya_command(cfg, tuya_id, ch["code"], turn_on)
+            ch["isOn"] = turn_on
+            return True, ch.get("label") or ch.get("code")
+        except Exception as e:
+            errs.append(f"{ch.get('label')} (Tuya): {e}")
+    if cfg.get("yandexToken"):
+        ch_lbl = norm(ch.get("label", ""))
+        yd = next(
+            (x for x in pool if x.get("yandexId") and (norm(x.get("name", "")) == ch_lbl or (len(ch_lbl) >= 3 and ch_lbl in norm(x.get("name", ""))))),
+            None,
+        )
+        if yd:
+            try:
+                yandex_action(cfg["yandexToken"], yd["yandexId"], "devices.capabilities.on_off", "on", turn_on)
+                ch["isOn"] = turn_on
+                yd["isOn"] = turn_on
+                return True, ch.get("label") or yd.get("name")
+            except Exception as e2:
+                errs.append(f"{ch.get('label')} (Яндекс): {e2}")
+    return False, "; ".join(errs) or "Не удалось переключить канал"
+
+
+def execute_command(action: str, target: str, value=None, home_hint=None, uid=None, channel_code=None):
     cfg = load_config()
     devices, scenarios = refresh_snapshot(force=False)
     act = (action or "status").strip().lower().replace("-", "_").replace(" ", "_")
     tgt = norm(target)
     home_q = norm(home_hint or "")
+    uid_s = (uid or "").strip()
+    ch_code_s = (channel_code or "").strip()
 
     pool = devices
     if home_q:
@@ -506,40 +555,81 @@ def execute_command(action: str, target: str, value=None, home_hint=None):
         if hp:
             pool = hp
 
+    # 0. Exact UID / Scenario ID / Channel routing (for UniHome Android client)
+    if uid_s:
+        if act in ("run_scenario", "scenario"):
+            exact_s = next((s for s in scenarios if str(s.get("id", "")) == uid_s), None)
+            if exact_s:
+                if not cfg.get("yandexToken"):
+                    return False, "Не задан токен Яндекс (Алиса) на сервере Synology.", 0
+                http_json(
+                    f"https://api.iot.yandex.net/v1.0/scenarios/{exact_s['id']}/actions",
+                    method="POST",
+                    headers={"Authorization": f"Bearer {cfg['yandexToken']}"},
+                    body_obj={},
+                )
+                return True, f"Сценарий «{exact_s['name']}» запущен", 1
+        exact_d = next(
+            (
+                d for d in devices
+                if str(d.get("uid", "")) == uid_s
+                or (d.get("yandexId") and str(d.get("yandexId")) == uid_s)
+                or (d.get("tuyaId") and str(d.get("tuyaId")) == uid_s)
+                or re.sub(r"^(tuya_|yandex_|multigang_)", "", str(d.get("uid", ""))) == re.sub(r"^(tuya_|yandex_|multigang_)", "", uid_s)
+            ),
+            None,
+        )
+        if exact_d and ch_code_s and act in ("turn_on", "on", "turn_off", "off"):
+            ch = next((c for c in (exact_d.get("channels") or []) if c.get("code") == ch_code_s), None)
+            if ch is None:
+                ch = {"code": ch_code_s, "label": target or ch_code_s}
+            turn_on = act in ("turn_on", "on")
+            ok, msg = _toggle_single_channel(cfg, devices, exact_d, ch, turn_on)
+            if ok:
+                return True, f"{'Включил' if turn_on else 'Выключил'}: {msg}", 1
+            return False, msg, 0
+    else:
+        exact_d = None
+
     # 1. Check multi-gang channels first (e.g. "ёлка на кухне")
-    ch_matches = []
-    for d in pool:
-        d_room = norm(d.get("room", ""))
-        for ch in (d.get("channels") or []):
-            lbl = norm(ch.get("label", ""))
-            if not lbl:
-                continue
-            sc = 0
-            if lbl == tgt:
-                sc += 130
-            elif len(lbl) >= 3 and (lbl in tgt or tgt in lbl):
-                sc += 80
-            else:
-                sc += token_overlap(tgt, lbl) * 35
-            if sc > 0 and d_room and (d_room in tgt or token_overlap(tgt, d_room) > 0):
-                sc += 30
-            if sc >= 45:
-                ch_matches.append((sc, d, ch))
-    if ch_matches and act in ("turn_on", "on", "turn_off", "off", "status"):
-        ch_matches.sort(key=lambda x: x[0], reverse=True)
-        top_sc = ch_matches[0][0]
-        picked = [(d, ch) for sc, d, ch in ch_matches if sc >= top_sc - 15][:4]
-        if act == "status":
-            msg = "; ".join(f"{c['label']} ({d['room']}): {'включено' if c.get('isOn') else 'выключено'}" for d, c in picked)
-            return True, msg, len(picked)
-        turn_on = act in ("turn_on", "on")
-        ok_names = []
-        for d, ch in picked:
-            tuya_id = d.get("tuyaId") or str(d.get("uid", "")).replace("tuya_", "")
-            tuya_command(cfg, tuya_id, ch["code"], turn_on)
-            ch["isOn"] = turn_on
-            ok_names.append(ch["label"])
-        return True, f"{'Включил' if turn_on else 'Выключил'}: {', '.join(ok_names)}", len(ok_names)
+    if exact_d is None:
+        ch_matches = []
+        for d in pool:
+            d_room = norm(d.get("room", ""))
+            for ch in (d.get("channels") or []):
+                lbl = norm(ch.get("label", ""))
+                if not lbl:
+                    continue
+                sc = 0
+                if lbl == tgt:
+                    sc += 130
+                elif len(lbl) >= 3 and (lbl in tgt or tgt in lbl):
+                    sc += 80
+                else:
+                    sc += token_overlap(tgt, lbl) * 35
+                if sc > 0 and d_room and (d_room in tgt or token_overlap(tgt, d_room) > 0):
+                    sc += 30
+                if sc >= 45:
+                    ch_matches.append((sc, d, ch))
+        if ch_matches and act in ("turn_on", "on", "turn_off", "off", "status"):
+            ch_matches.sort(key=lambda x: x[0], reverse=True)
+            top_sc = ch_matches[0][0]
+            picked = [(d, ch) for sc, d, ch in ch_matches if sc >= top_sc - 15][:4]
+            if act == "status":
+                msg = "; ".join(f"{c['label']} ({d['room']}): {'включено' if c.get('isOn') else 'выключено'}" for d, c in picked)
+                return True, msg, len(picked)
+            turn_on = act in ("turn_on", "on")
+            ok_names = []
+            errs = []
+            for d, ch in picked:
+                ok, msg = _toggle_single_channel(cfg, pool, d, ch, turn_on)
+                if ok:
+                    ok_names.append(msg)
+                else:
+                    errs.append(msg)
+            if ok_names:
+                return True, f"{'Включил' if turn_on else 'Выключил'}: {', '.join(ok_names)}", len(ok_names)
+            return False, "; ".join(errs) or "Не удалось переключить канал", 0
 
     # 2. Scenarios
     if act in ("run_scenario", "scenario"):
@@ -563,33 +653,36 @@ def execute_command(action: str, target: str, value=None, home_hint=None):
         )
         return True, f"Сценарий «{best_s['name']}» запущен", 1
 
-    # 3. Match devices
-    cat_hint = detect_cat_hint(tgt)
-    scored = []
-    for d in pool:
-        dn = norm(d.get("name", ""))
-        dr = norm(d.get("room", ""))
-        sc = 0
-        if dn == tgt:
-            sc += 120
-        elif len(tgt) >= 3 and tgt in dn:
-            sc += 75
-        elif len(dn) >= 3 and dn in tgt:
-            sc += 65
-        if dr and (dr in tgt or tgt in dr):
-            sc += 45
-        if cat_hint and d.get("category") == cat_hint:
-            sc += 40
-        sc += token_overlap(tgt, dn) * 28 + token_overlap(tgt, dr) * 22
-        if sc >= 40:
-            scored.append((sc, d))
+    # 3. Match devices (prefer exact UID when provided by UniHome mobile app)
+    if exact_d is not None:
+        matched = [exact_d]
+    else:
+        cat_hint = detect_cat_hint(tgt)
+        scored = []
+        for d in pool:
+            dn = norm(d.get("name", ""))
+            dr = norm(d.get("room", ""))
+            sc = 0
+            if dn == tgt:
+                sc += 120
+            elif len(tgt) >= 3 and tgt in dn:
+                sc += 75
+            elif len(dn) >= 3 and dn in tgt:
+                sc += 65
+            if dr and (dr in tgt or tgt in dr):
+                sc += 45
+            if cat_hint and d.get("category") == cat_hint:
+                sc += 40
+            sc += token_overlap(tgt, dn) * 28 + token_overlap(tgt, dr) * 22
+            if sc >= 40:
+                scored.append((sc, d))
 
-    if not scored:
-        return False, f"Устройство или комната «{target}» не найдены на сервере Synology.", 0
+        if not scored:
+            return False, f"Устройство или комната «{target}» не найдены на сервере Synology.", 0
 
-    scored.sort(key=lambda x: x[0], reverse=True)
-    top_sc = scored[0][0]
-    matched = [d for sc, d in scored if sc >= top_sc - 15][:6]
+        scored.sort(key=lambda x: x[0], reverse=True)
+        top_sc = scored[0][0]
+        matched = [d for sc, d in scored if sc >= top_sc - 15][:6]
 
     if act == "status":
         parts = []
@@ -657,40 +750,102 @@ def execute_command(action: str, target: str, value=None, home_hint=None):
 # HTTP Server
 # ---------------------------------------------------------------------------
 HTML_PAGE = """<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8"><title>UniHome Server (Synology)</title>
-<style>body{background:#0b1120;color:#f8fafc;font-family:system-ui,sans-serif;max-width:780px;margin:28px auto;padding:0 16px}
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UniHome Server (Synology)</title>
+<style>
+body{background:#0b1120;color:#f8fafc;font-family:system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px}
 .card{background:#111827;border:1px solid #233047;border-radius:16px;padding:18px;margin-bottom:16px}
 input,button{padding:9px 12px;border-radius:10px;border:1px solid #233047;background:#1f2937;color:#f8fafc}
 button{background:#38bdf8;color:#04131e;font-weight:700;cursor:pointer}
-.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}</style></head>
+button.sec{background:#1e293b;color:#e2e8f0;border:1px solid #334155}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.badge{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;background:#1e293b;color:#93c5fd;margin-right:6px}
+.ok{background:#064e3b;color:#6ee7b7}.warn{background:#7c2d12;color:#fdba74}
+small{color:#94a3b8}
+</style></head>
 <body>
-<h2>🏠 UniHome Server (Synology 24/7)</h2>
-<div class="card" id="status">Загрузка статуса…</div>
+<h2>🏠 UniHome Server <small>(Synology 24/7)</small></h2>
+<div class="card">
+  <div class="row" style="margin-top:0">
+    <input id="tok" type="password" placeholder="PIN / Токен моста (если задан)" style="flex:1">
+    <button onclick="saveTok()">Сохранить PIN и обновить</button>
+  </div>
+  <div id="status" style="margin-top:12px">Загрузка статуса…</div>
+</div>
 <div class="card">
   <b>Быстрая проверка команды (как Gemini / Алиса)</b>
   <div class="row">
     <input id="cmdTarget" placeholder="Напр: ёлка на кухне" style="flex:1">
     <button onclick="runCmd('turn_on')">Включить</button>
     <button onclick="runCmd('turn_off')">Выключить</button>
-    <button onclick="runCmd('status')">Статус</button>
+    <button onclick="runCmd('status')" class="sec">Статус</button>
   </div>
-  <pre id="cmdOut" style="margin-top:10px;color:#34d399"></pre>
+  <pre id="cmdOut" style="margin-top:10px;color:#34d399;white-space:pre-wrap"></pre>
+</div>
+<div class="card">
+  <b>Подключение токенов (Яндекс ИОТ / Новый PIN моста)</b>
+  <div class="row">
+    <input id="ytok" type="password" placeholder="OAuth токен Яндекс Умного дома (необязательно, можно через UniHome ☁ На Synology)" style="flex:1">
+    <button onclick="saveCfg()" class="sec">Сохранить</button>
+  </div>
+  <div id="cfgOut" style="margin-top:8px;color:#93c5fd"></div>
 </div>
 <script>
+const API = location.pathname.includes('/unihome') ? '/unihome/api/unihome' : '/api/unihome';
+function getTok(){ return localStorage.getItem('unihome_bridge_token') || new URLSearchParams(location.search).get('token') || ''; }
+function hdrs(extra){
+  const h = Object.assign({}, extra || {});
+  const t = getTok();
+  if (t) h['X-UniHome-Token'] = t;
+  return h;
+}
+function saveTok(){
+  localStorage.setItem('unihome_bridge_token', document.getElementById('tok').value.trim());
+  load();
+}
 async function load(){
-  const p = await (await fetch('/api/unihome/ping')).json();
-  const d = await (await fetch('/api/unihome/devices')).json();
-  document.getElementById('status').innerHTML =
-    `Версия: <b>${p.version}</b> · Устройств: <b>${d.devicesCount}</b> · Сценариев: <b>${d.scenariosCount}</b><br><br>` +
-    (d.devices||[]).slice(0,30).map(x=>`• <b>${x.name}</b> (${x.room}, ${x.home}) [${x.source}] ${x.isOn===true?'🟢':x.isOn===false?'⚪':''}`).join('<br>');
+  document.getElementById('tok').value = getTok();
+  try {
+    const rp = await fetch(API + '/ping', {headers: hdrs()});
+    const p = await rp.json();
+    if (!rp.ok || !p.ok) {
+      document.getElementById('status').innerHTML = `<span class="badge warn">Нужен PIN/токен</span> ${p.error || rp.status}`;
+      return;
+    }
+    const d = await (await fetch(API + '/devices', {headers: hdrs()})).json();
+    const yBadge = p.hasYandexToken ? '<span class="badge ok">Яндекс ИОТ ✓</span>' : '<span class="badge warn">Яндекс ИОТ не настроен</span>';
+    const tBadge = p.hasTuyaSession ? '<span class="badge ok">Tuya ✓</span>' : '<span class="badge warn">Tuya не настроена</span>';
+    document.getElementById('status').innerHTML =
+      `${yBadge}${tBadge}<span class="badge">v${p.version}</span><span class="badge">Устр: ${d.devicesCount}</span><span class="badge">Сцен: ${d.scenariosCount}</span><br><br>` +
+      (d.devices||[]).slice(0,50).map(x=>`• <b>${x.name}</b> (${x.room||'—'}, ${x.home||'Дом'}) [${x.source}] ${x.isOn===true?'🟢':x.isOn===false?'⚪':''}`).join('<br>') || '<i>Список устройств пуст — нажмите «☁ На Synology» в приложении UniHome.</i>';
+  } catch (e) {
+    document.getElementById('status').innerHTML = `<span class="badge warn">Ошибка</span> ${e}`;
+  }
 }
 async function runCmd(action){
   const target = document.getElementById('cmdTarget').value;
-  const r = await (await fetch('/api/unihome/command',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,target})})).json();
+  const r = await (await fetch(API + '/command',{method:'POST',headers:hdrs({'Content-Type':'application/json'}),body:JSON.stringify({action,target})})).json();
   document.getElementById('cmdOut').textContent = JSON.stringify(r, null, 2);
+}
+async function saveCfg(){
+  const y = document.getElementById('ytok').value.trim();
+  const payload = {};
+  if (y) payload.yandexToken = y;
+  const r = await (await fetch(API + '/sync-config',{method:'POST',headers:hdrs({'Content-Type':'application/json'}),body:JSON.stringify(payload)})).json();
+  document.getElementById('cfgOut').textContent = r.message || r.error || JSON.stringify(r);
+  load();
 }
 load();
 </script></body></html>"""
+
+
+def _norm_path(raw_path: str) -> str:
+    path = urllib.parse.urlparse(raw_path).path
+    if path == "/unihome":
+        return "/"
+    if path.startswith("/unihome/"):
+        return "/" + path[len("/unihome/"):]
+    return path or "/"
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
@@ -711,7 +866,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
         req_tok = (cfg.get("bridgeToken") or "").strip()
         if not req_tok:
             return True
-        got = (self.headers.get("X-UniHome-Token") or "").strip()
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        qtok = (qs.get("token", [""])[0] or "").strip()
+        got = (self.headers.get("X-UniHome-Token") or qtok or "").strip()
         if got != req_tok:
             self._send_json(401, {"ok": False, "error": "Неверный токен моста Synology"})
             return False
@@ -725,7 +882,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        path = urllib.parse.urlparse(self.path).path
+        path = _norm_path(self.path)
         if path in ("/", "/index.html"):
             raw = HTML_PAGE.encode("utf-8")
             self.send_response(200)
@@ -737,6 +894,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if not self._check_auth():
             return
         if path == "/api/unihome/ping":
+            cfg = load_config()
             devs, scens = refresh_snapshot(force=False)
             self._send_json(200, {
                 "ok": True,
@@ -744,6 +902,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 "version": APP_VERSION,
                 "devicesCount": len(devs),
                 "scenariosCount": len(scens),
+                "hasYandexToken": bool((cfg.get("yandexToken") or "").strip()),
+                "hasTuyaSession": bool(
+                    (cfg.get("tuyaSession") or {}).get("accessToken")
+                    or (cfg.get("tuyaSession") or {}).get("access_token")
+                ),
             })
             return
         if path == "/api/unihome/devices":
@@ -756,12 +919,23 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 "scenarios": scens,
             })
             return
+        if path == "/api/unihome/pull-config":
+            cfg = load_config()
+            devs, scens = refresh_snapshot(force=False)
+            self._send_json(200, {
+                "ok": True,
+                "yandexToken": (cfg.get("yandexToken") or "").strip(),
+                "tuyaSession": cfg.get("tuyaSession"),
+                "devicesCount": len(devs),
+                "scenariosCount": len(scens),
+            })
+            return
         self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self):
         if not self._check_auth():
             return
-        path = urllib.parse.urlparse(self.path).path
+        path = _norm_path(self.path)
         length = int(self.headers.get("Content-Length") or "0")
         body_raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else "{}"
         body = json.loads(body_raw) if body_raw.strip() else {}
@@ -789,13 +963,18 @@ class BridgeHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/unihome/command":
-            ok, msg, cnt = execute_command(
-                action=body.get("action", "status"),
-                target=body.get("target", ""),
-                value=body.get("value"),
-                home_hint=body.get("home"),
-            )
-            self._send_json(200, {"ok": ok, "message": msg, "matchedCount": cnt})
+            try:
+                ok, msg, cnt = execute_command(
+                    action=body.get("action", "status"),
+                    target=body.get("target", ""),
+                    value=body.get("value"),
+                    home_hint=body.get("home"),
+                    uid=body.get("uid"),
+                    channel_code=body.get("channelCode"),
+                )
+                self._send_json(200, {"ok": ok, "message": msg, "matchedCount": cnt})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "message": f"Ошибка выполнения: {e}", "matchedCount": 0})
             return
 
         self._send_json(404, {"ok": False, "error": "Not found"})

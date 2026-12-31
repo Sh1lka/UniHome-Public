@@ -27,7 +27,8 @@ class UnifiedHomeRepository(
     val googleHome: GoogleHomeConnector = GoogleHomeConnector(),
     val honorChoice: HonorChoiceConnector = HonorChoiceConnector(),
     val homeAssistant: HomeAssistantConnector = HomeAssistantConnector(),
-    val bleGateway: BleLockGatewayConnector = BleLockGatewayConnector()
+    val bleGateway: BleLockGatewayConnector = BleLockGatewayConnector(),
+    val synology: SynologyBridgeConnector = SynologyBridgeConnector()
 ) {
     @Volatile var latestDevices: List<UnifiedDevice> = emptyList()
         private set
@@ -170,6 +171,35 @@ class UnifiedHomeRepository(
             }
     }
 
+    private fun synologyConfigured(): Boolean =
+        prefs.synologyMode != "off" &&
+            (prefs.synologyBridgeUrl.isNotBlank() || prefs.synologyExternalUrl.isNotBlank())
+
+    private fun preferSynology(): Boolean =
+        prefs.synologyMode == "always" && synologyConfigured()
+
+    private suspend fun trySynologyCommand(
+        action: String,
+        target: String,
+        value: String = "",
+        home: String = "",
+        uid: String = "",
+        channelCode: String = ""
+    ): Result<String>? {
+        if (!synologyConfigured()) return null
+        return synology.sendCommand(
+            lanUrl = prefs.synologyBridgeUrl,
+            externalUrl = prefs.synologyExternalUrl,
+            token = prefs.auraBridgeToken,
+            action = action,
+            target = target,
+            value = value,
+            home = home,
+            uid = uid,
+            channelCode = channelCode
+        )
+    }
+
     suspend fun syncAll(
         onlyFastTelemetry: Boolean = false,
         yandexWebCookies: String? = null
@@ -179,7 +209,25 @@ class UnifiedHomeRepository(
         val scenarios = mutableListOf<SmartScenario>()
         scenarios.addAll(prefs.getCustomScenarios())
 
+        val synologyJob = async {
+            val needSynology = synologyConfigured() && (
+                preferSynology() ||
+                    prefs.yandexToken.isBlank() ||
+                    (prefs.getTuyaSharingSession() == null && prefs.tuyaAccessId.isBlank())
+                )
+            if (!needSynology) {
+                null
+            } else {
+                synology.fetchDevicesAndScenarios(
+                    lanUrl = prefs.synologyBridgeUrl,
+                    externalUrl = prefs.synologyExternalUrl,
+                    token = prefs.auraBridgeToken
+                ).getOrNull()
+            }
+        }
+
         val yandexJob = async {
+            if (preferSynology()) return@async null
             val token = prefs.yandexToken
             if (token.isBlank()) {
                 statuses[Ecosystem.YANDEX] = ConnectorStatus(Ecosystem.YANDEX, false, false, 0, "Нажмите для входа")
@@ -207,6 +255,7 @@ class UnifiedHomeRepository(
         }
 
         val tuyaJob = async {
+            if (preferSynology()) return@async null
             val sharingSession = prefs.getTuyaSharingSession()
             if (sharingSession != null) {
                 val res = tuyaSharing.fetchDevices(sharingSession) { refreshed ->
@@ -552,6 +601,7 @@ class UnifiedHomeRepository(
                 cachedQuasarCapsByDevId
             }
         }
+        val synologyRes = synologyJob.await()
         val tuyaRes = tuyaJob.await()
         val xiaomiRes = xiaomiJob.await()
         val mideaRes = mideaJob.await()
@@ -626,6 +676,47 @@ class UnifiedHomeRepository(
             scenarios.addAll(it.scenarios)
         }
         tuyaRes?.let { liveDevices.addAll(it) }
+        if (synologyRes != null) {
+            val (synDevices, synScenarios) = synologyRes
+            val localLoadedSources = liveDevices.map { it.primarySource }.toSet()
+            val yCount = synDevices.count { it.primarySource == Ecosystem.YANDEX }
+            val tCount = synDevices.count { it.primarySource == Ecosystem.TUYA }
+            if (preferSynology() || prefs.yandexToken.isBlank()) {
+                statuses[Ecosystem.YANDEX] = ConnectorStatus(
+                    Ecosystem.YANDEX, true, true, yCount,
+                    "Через Synology/NAS 24/7 ($yCount устр., ${synScenarios.size} сцен.)",
+                    System.currentTimeMillis()
+                )
+            }
+            if (preferSynology() || (prefs.getTuyaSharingSession() == null && prefs.tuyaAccessId.isBlank())) {
+                statuses[Ecosystem.TUYA] = ConnectorStatus(
+                    Ecosystem.TUYA, true, true, tCount,
+                    "Через Synology/NAS 24/7 ($tCount устр.)",
+                    System.currentTimeMillis()
+                )
+            }
+            val addedUids = liveDevices.map { it.uid }.toMutableSet()
+            for (sd in synDevices) {
+                val keepFromSyn = when {
+                    sd.uid in addedUids -> false
+                    sd.primarySource == Ecosystem.YANDEX || sd.primarySource == Ecosystem.TUYA ->
+                        preferSynology() || sd.primarySource !in localLoadedSources
+                    else -> sd.primarySource !in localLoadedSources &&
+                        liveDevices.none { it.name.equals(sd.name, ignoreCase = true) && it.home == sd.home }
+                }
+                if (keepFromSyn) {
+                    liveDevices.add(sd)
+                    addedUids.add(sd.uid)
+                }
+            }
+            val scenIds = scenarios.map { it.id }.toMutableSet()
+            for (ss in synScenarios) {
+                if (ss.id !in scenIds) {
+                    scenarios.add(ss)
+                    scenIds.add(ss.id)
+                }
+            }
+        }
         xiaomiRes?.let { xiaomiDevices ->
             liveDevices.addAll(xiaomiDevices)
             // AUTO-BIND live Xiaomi cameras (e.g., Smart Camera C300) into Cameras tab automatically!
@@ -1150,6 +1241,20 @@ class UnifiedHomeRepository(
             return Result.failure(IllegalStateException("Подключите ${device.primarySource.displayName} во вкладке «Связи»"))
         }
         val stateWord = if (turnOn) "Включено" else "Выключено"
+        val cmdAction = if (turnOn) "turn_on" else "turn_off"
+
+        if (preferSynology() || (synologyConfigured() && prefs.getTuyaSharingSession() == null && prefs.yandexToken.isBlank())) {
+            val synRes = trySynologyCommand(
+                action = cmdAction,
+                target = channel.label,
+                home = device.home.displayName,
+                uid = device.uid,
+                channelCode = channel.code
+            )
+            if (synRes != null && synRes.isSuccess) {
+                return Result.success("${channel.label}: $stateWord")
+            }
+        }
 
         // 1) Direct Tuya Sharing (fastest & direct to the physical 4-gang relay)
         val tuyaId = channel.tuyaDeviceId.ifBlank { device.bindingFor(Ecosystem.TUYA)?.externalId.orEmpty() }
@@ -1179,12 +1284,42 @@ class UnifiedHomeRepository(
             if (res.isSuccess) return Result.success("${channel.label}: $stateWord")
         }
 
+        if (!preferSynology() && synologyConfigured()) {
+            val synRes = trySynologyCommand(
+                action = cmdAction,
+                target = channel.label,
+                home = device.home.displayName,
+                uid = device.uid,
+                channelCode = channel.code
+            )
+            if (synRes != null && synRes.isSuccess) return Result.success("${channel.label}: $stateWord")
+        }
+
         return Result.failure(IllegalStateException("Не удалось переключить «${channel.label}»"))
     }
 
     suspend fun toggleDevice(device: UnifiedDevice, turnOn: Boolean): Result<String> {
         if (device.isDemoPlaceholder) {
             return Result.failure(IllegalStateException("Подключите ${device.primarySource.displayName} во вкладке «Подключения»"))
+        }
+        val isCloudMapped = device.bindingFor(Ecosystem.YANDEX) != null ||
+            device.bindingFor(Ecosystem.TUYA) != null ||
+            device.primarySource == Ecosystem.YANDEX ||
+            device.primarySource == Ecosystem.TUYA
+        val hasLocalCloudKeys = prefs.yandexToken.isNotBlank() || prefs.getTuyaSharingSession() != null || prefs.tuyaAccessId.isNotBlank()
+        if (isCloudMapped && (preferSynology() || (synologyConfigured() && !hasLocalCloudKeys))) {
+            val cmdAct = if (turnOn) "turn_on" else "turn_off"
+            if (device.isMultiGang) {
+                var ok = 0
+                for (ch in device.channels) {
+                    val sr = trySynologyCommand(cmdAct, ch.label, home = device.home.displayName, uid = device.uid, channelCode = ch.code)
+                    if (sr != null && sr.isSuccess) ok++
+                }
+                if (ok > 0) return Result.success("${device.name}: ${if (turnOn) "Всё включено" else "Всё выключено"}")
+            } else {
+                val synRes = trySynologyCommand(cmdAct, device.name, home = device.home.displayName, uid = device.uid)
+                if (synRes != null && synRes.isSuccess) return synRes
+            }
         }
 
         device.bindingFor(Ecosystem.HOME_ASSISTANT)?.let { binding ->
@@ -1273,12 +1408,27 @@ class UnifiedHomeRepository(
             }
         }
 
-        return Result.failure(IllegalStateException("Нет активного подключения для управления «${device.name}»"))
+        return if (isCloudMapped && !preferSynology() && synologyConfigured()) {
+            trySynologyCommand(if (turnOn) "turn_on" else "turn_off", device.name, home = device.home.displayName, uid = device.uid)
+                ?: Result.failure(IllegalStateException("Нет активного подключения для управления «${device.name}»"))
+        } else {
+            Result.failure(IllegalStateException("Нет активного подключения для управления «${device.name}»"))
+        }
     }
 
     suspend fun setTargetTemperature(device: UnifiedDevice, temp: Double): Result<String> {
         if (device.isDemoPlaceholder) {
             return Result.failure(IllegalStateException("Подключите аккаунт во вкладке «Подключения»"))
+        }
+        if (preferSynology() || (synologyConfigured() && prefs.yandexToken.isBlank())) {
+            val synRes = trySynologyCommand(
+                action = "set_temperature",
+                target = device.name,
+                value = temp.toInt().toString(),
+                home = device.home.displayName,
+                uid = device.uid
+            )
+            if (synRes != null && synRes.isSuccess) return synRes
         }
         device.bindingFor(Ecosystem.YANDEX)?.let { binding ->
             if (prefs.yandexToken.isNotBlank()) {
@@ -1336,6 +1486,16 @@ class UnifiedHomeRepository(
     ): Result<String> {
         if (device.isDemoPlaceholder) {
             return Result.failure(IllegalStateException("Подключите Дом с Алисой во вкладке «Связи»"))
+        }
+        if (instance == "brightness" && !relative && (preferSynology() || (synologyConfigured() && prefs.yandexToken.isBlank()))) {
+            val synRes = trySynologyCommand(
+                action = "set_brightness",
+                target = device.name,
+                value = value.toInt().toString(),
+                home = device.home.displayName,
+                uid = device.uid
+            )
+            if (synRes != null && synRes.isSuccess) return Result.success(label)
         }
         val binding = device.bindingFor(Ecosystem.YANDEX)
             ?: return Result.failure(IllegalStateException("Устройство не привязано к Яндексу"))
@@ -1739,6 +1899,10 @@ class UnifiedHomeRepository(
 
     suspend fun runScenario(scenario: SmartScenario, currentDevices: List<UnifiedDevice>): Result<String> {
         if (scenario.source == Ecosystem.YANDEX && !scenario.isCustomMultiEco) {
+            if (preferSynology() || (synologyConfigured() && prefs.yandexToken.isBlank())) {
+                val synRes = trySynologyCommand("run_scenario", scenario.name, uid = scenario.id)
+                if (synRes != null && synRes.isSuccess) return synRes
+            }
             if (prefs.yandexToken.isBlank()) {
                 return Result.failure(IllegalStateException("Подключите Дом с Алисой"))
             }
