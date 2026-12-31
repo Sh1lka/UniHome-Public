@@ -84,7 +84,7 @@ class SmartCommandExecutor(private val repository: UnifiedHomeRepository) {
         value: String? = null,
         homeHint: String? = null
     ): CommandExecutionResult = runBlocking {
-        val act = norm(action)
+        val act = action.trim().lowercase().replace('-', '_').replace(' ', '_')
         val tgt = norm(target)
         val (allDevices, allScenarios) = ensureSnapshot()
         val devices = allDevices.filter { !it.isDemoPlaceholder }
@@ -349,9 +349,16 @@ class SmartCommandExecutor(private val repository: UnifiedHomeRepository) {
         else -> null
     }
 
+    private fun russianStem(word: String): String = when {
+        word.length >= 6 -> word.dropLast(2).take(5)
+        word.length == 5 -> word.dropLast(1)
+        word.length == 4 -> word.dropLast(1)
+        else -> word
+    }
+
     private fun tokenOverlapScore(a: String, b: String): Int {
-        val ta = a.split(" ").filter { it.length >= 3 }.map { it.take(5) }.toSet()
-        val tb = b.split(" ").filter { it.length >= 3 }.map { it.take(5) }.toSet()
+        val ta = a.split(" ").filter { it.length >= 3 }.map { russianStem(it) }.toSet()
+        val tb = b.split(" ").filter { it.length >= 3 }.map { russianStem(it) }.toSet()
         if (ta.isEmpty() || tb.isEmpty()) return 0
         return ta.count { x -> tb.any { y -> x == y || x.startsWith(y) || y.startsWith(x) } }
     }
