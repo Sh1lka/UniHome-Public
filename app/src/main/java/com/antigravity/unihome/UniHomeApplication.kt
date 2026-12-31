@@ -5,6 +5,7 @@ import com.antigravity.unihome.connectors.*
 import com.antigravity.unihome.data.EircAutoSubmitWorker
 import com.antigravity.unihome.data.SecurePrefs
 import com.antigravity.unihome.data.TelemetryBackgroundWorker
+import com.antigravity.unihome.data.UniHomeBridgeServer
 import com.antigravity.unihome.data.UnifiedHomeRepository
 
 class UniHomeApplication : Application() {
@@ -15,6 +16,8 @@ class UniHomeApplication : Application() {
     lateinit var bleConnector: XiaomiBleConnector
         private set
     lateinit var go2rtcEngine: LocalGo2RtcEngine
+        private set
+    lateinit var bridgeServer: UniHomeBridgeServer
         private set
 
     override fun onCreate() {
@@ -31,6 +34,10 @@ class UniHomeApplication : Application() {
             onvif = OnvifPtzClient(),
             glagol = YandexGlagolClient(this)
         )
+        bridgeServer = UniHomeBridgeServer(prefs, repository)
+        if (prefs.auraBridgeEnabled) {
+            bridgeServer.start()
+        }
         TelemetryBackgroundWorker.ensureScheduled(this)
         EircAutoSubmitWorker.schedule(this)
     }

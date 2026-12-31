@@ -29,6 +29,10 @@ class UnifiedHomeRepository(
     val homeAssistant: HomeAssistantConnector = HomeAssistantConnector(),
     val bleGateway: BleLockGatewayConnector = BleLockGatewayConnector()
 ) {
+    @Volatile var latestDevices: List<UnifiedDevice> = emptyList()
+        private set
+    @Volatile var latestScenarios: List<SmartScenario> = emptyList()
+        private set
     @Volatile private var cachedXiaomiDevices: List<UnifiedDevice>? = null
     @Volatile private var cachedXiaomiStatus: ConnectorStatus? = null
     @Volatile private var cachedMideaDevices: List<UnifiedDevice>? = null
@@ -822,6 +826,8 @@ class UnifiedHomeRepository(
         )
         recordSensorTemperatureSamples(finalDevices)
         recordDevicePowerSamples(finalDevices)
+        latestDevices = finalDevices
+        latestScenarios = scenarios
 
         SyncSnapshot(
             devices = finalDevices,

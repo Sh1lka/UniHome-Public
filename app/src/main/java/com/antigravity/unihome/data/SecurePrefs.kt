@@ -603,4 +603,13 @@ class SecurePrefs(context: Context) {
             .remove("ble_gw_prov_rev")
             .apply()
     }
+
+    // --- AuraDesk / Gemini Voice Smart-Home Bridge (port 8788) ---
+    var auraBridgeEnabled: Boolean
+        get() = prefs.getBoolean("aura_bridge_enabled", true)
+        set(v) = prefs.edit().putBoolean("aura_bridge_enabled", v).apply()
+
+    var auraBridgeToken: String
+        get() = prefs.getString("aura_bridge_token", "").orEmpty()
+        set(v) = prefs.edit().putString("aura_bridge_token", v.trim()).apply()
 }

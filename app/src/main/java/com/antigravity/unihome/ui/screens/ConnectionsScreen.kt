@@ -1535,6 +1535,82 @@ fun ConnectionsScreen(
                     }
                 }
             }
+
+            // 7. GEMINI / AURADESK VOICE BRIDGE
+            item {
+                var bridgeEnabled by remember { mutableStateOf(prefs.auraBridgeEnabled) }
+                var bridgeToken by remember { mutableStateOf(prefs.auraBridgeToken) }
+                val localIp = remember { com.antigravity.unihome.data.UniHomeBridgeServer.getLocalIpv4() ?: "127.0.0.1" }
+                val bridgeUrl = "http://$localIp:8788"
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = SurfaceCard,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Мост для Gemini / AuraDesk",
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    "Голосовое управление умным домом с настольных часов: $bridgeUrl",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Switch(
+                                checked = bridgeEnabled,
+                                onCheckedChange = { enabled ->
+                                    bridgeEnabled = enabled
+                                    prefs.auraBridgeEnabled = enabled
+                                    val app = context.applicationContext as com.antigravity.unihome.UniHomeApplication
+                                    if (enabled) app.bridgeServer.start() else app.bridgeServer.stop()
+                                }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = bridgeToken,
+                            onValueChange = { bridgeToken = it },
+                            label = { Text("PIN / Токен доступа (необязательно)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    prefs.auraBridgeToken = bridgeToken
+                                    Toast.makeText(context, "Настройки моста сохранены", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF04131E))
+                            ) {
+                                Text("Сохранить")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("UniHome Bridge URL", bridgeUrl))
+                                    Toast.makeText(context, "Скопировано: $bridgeUrl", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Text("Копировать URL")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
