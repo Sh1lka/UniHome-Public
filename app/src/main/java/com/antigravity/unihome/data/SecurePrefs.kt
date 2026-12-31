@@ -612,4 +612,8 @@ class SecurePrefs(context: Context) {
     var auraBridgeToken: String
         get() = prefs.getString("aura_bridge_token", "").orEmpty()
         set(v) = prefs.edit().putString("aura_bridge_token", v.trim()).apply()
+
+    var synologyBridgeUrl: String
+        get() = prefs.getString("synology_bridge_url", "").orEmpty()
+        set(v) = prefs.edit().putString("synology_bridge_url", v.trim()).apply()
 }

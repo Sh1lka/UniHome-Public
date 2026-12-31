@@ -1,0 +1,12 @@
+services:
+  unihome-bridge:
+    build: .
+    container_name: unihome-bridge
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Europe/Moscow
+      - UNIHOME_PORT=8788
