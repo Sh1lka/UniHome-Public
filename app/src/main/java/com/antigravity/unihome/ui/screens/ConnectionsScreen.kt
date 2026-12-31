@@ -1577,7 +1577,13 @@ fun ConnectionsScreen(
                                     bridgeEnabled = enabled
                                     prefs.auraBridgeEnabled = enabled
                                     val app = context.applicationContext as com.antigravity.unihome.UniHomeApplication
-                                    if (enabled) app.bridgeServer.start() else app.bridgeServer.stop()
+                                    if (enabled) {
+                                        app.bridgeServer.start()
+                                        com.antigravity.unihome.data.UniHomeBridgeService.ensureStarted(context)
+                                    } else {
+                                        com.antigravity.unihome.data.UniHomeBridgeService.stop(context)
+                                        app.bridgeServer.stop()
+                                    }
                                 }
                             )
                         }

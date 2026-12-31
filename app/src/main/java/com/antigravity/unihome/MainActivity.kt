@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPersistedSpeakerTimers()
+        com.antigravity.unihome.data.UniHomeBridgeService.ensureStarted(this)
     }
 
     override fun onNewIntent(intent: Intent) {
