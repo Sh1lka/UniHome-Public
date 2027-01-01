@@ -3562,6 +3562,57 @@ private fun TvRemoteControlPanel(
                         }
                     }
                 }
+
+                // Volume Control Row: Громкость − | Громкость +
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SurfaceElevated,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clickable {
+                                tapHaptic()
+                                onSendUgoosKey(UgoosLanConnector.KEY_VOLUME_DOWN, "Громкость −")
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.VolumeDown, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Громкость −", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SurfaceElevated,
+                        border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clickable {
+                                tapHaptic()
+                                onSendUgoosKey(UgoosLanConnector.KEY_VOLUME_UP, "Громкость +")
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Громкость +", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
         }
     }
