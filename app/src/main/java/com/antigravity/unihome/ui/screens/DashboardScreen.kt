@@ -2877,7 +2877,9 @@ private fun TvRemoteControlPanel(
             n.contains("приставка") || n.contains("ugoos") || n.contains("x4") || n.contains("x5") ||
                 n.contains("am6") || n.contains("tox") || n.contains("android tv") ||
                 n.contains("tv box") || n.contains("tvbox") || n.contains("mi box") ||
-                n.contains("ми бокс") || n.contains("box") || m.contains("tv_box")
+                n.contains("ми бокс") || n.contains("mitv") || n.contains("mi tv") ||
+                n.contains("stick") || n.contains("shield") || n.contains("chromecast") ||
+                n.contains("box") || m.contains("tv_box")
             ))
     }
     val ugoosConnected = isSetTopBox && ugoosIp.isNotBlank()
@@ -3420,7 +3422,7 @@ private fun TvRemoteControlPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Навигация Ugoos X5M (Wi-Fi)",
+                        "Навигация ${device.name} (Wi-Fi)",
                         color = AccentCyan,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
