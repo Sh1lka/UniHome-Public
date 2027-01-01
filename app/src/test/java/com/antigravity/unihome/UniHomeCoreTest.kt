@@ -1499,4 +1499,38 @@ class UniHomeCoreTest {
         assertEquals("Отпечаток пальца", parsed.methodLabel)
         assertEquals(ts, parsed.eventTimestampSec)
     }
+
+    @Test
+    fun deviceMerger_deduplicatesShortNamedTvBoxesLikeX5M() {
+        val yandexBox = UnifiedDevice(
+            uid = "yandex_x5m",
+            name = "X5M",
+            home = HomeLocation("Наш дом"),
+            room = "Главная спальня",
+            category = DeviceCategory.TV,
+            primarySource = Ecosystem.YANDEX,
+            linkedSources = listOf(DeviceSourceBinding(Ecosystem.YANDEX, "ya_1", "X5M")),
+            isOnline = true
+        )
+        val castBox = UnifiedDevice(
+            uid = "gh_cast_box",
+            name = "X5M",
+            home = HomeLocation("Наш дом"),
+            room = "Главная спальня",
+            category = DeviceCategory.TV,
+            primarySource = Ecosystem.GOOGLE_HOME,
+            linkedSources = listOf(
+                DeviceSourceBinding(
+                    Ecosystem.GOOGLE_HOME,
+                    "cast_box",
+                    "X5M",
+                    extraParams = mapOf("ip" to "192.168.1.50")
+                )
+            ),
+            isOnline = true
+        )
+        val merged = DeviceMerger.deduplicate(listOf(yandexBox, castBox))
+        assertEquals(1, merged.size)
+        assertEquals(2, merged.first().linkedSources.size)
+    }
 }

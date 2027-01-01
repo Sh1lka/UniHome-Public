@@ -103,7 +103,12 @@ object DeviceMerger {
         if (hasMatchingHardwareBinding(a, b)) return true
         val na = normalizeName(a.name)
         val nb = normalizeName(b.name)
-        if (na == nb && na.length >= 4) return true
+        if (na == nb && (na.length >= 4 || (a.category == b.category && na.length >= 2))) return true
+        if (a.category == DeviceCategory.TV && b.category == DeviceCategory.TV) {
+            val ipA = a.bindingFor(Ecosystem.GOOGLE_HOME)?.extraParams?.get("ip")?.trim().orEmpty()
+            val ipB = b.bindingFor(Ecosystem.GOOGLE_HOME)?.extraParams?.get("ip")?.trim().orEmpty()
+            if (ipA.isNotBlank() && ipA == ipB) return true
+        }
         if ((na.contains("smart ir") || na.contains("ик пульт")) &&
             (nb.contains("smart ir") || nb.contains("ик пульт")) &&
             a.room.equals(b.room, ignoreCase = true)
