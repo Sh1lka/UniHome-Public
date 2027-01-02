@@ -527,6 +527,11 @@ fun DashboardScreen(
             }
 
             // ================= SCROLLABLE MAIN CONTENT =================
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = state.isSyncing,
+                onRefresh = { viewModel.syncAll() },
+                modifier = Modifier.fillMaxSize()
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -986,6 +991,7 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
             }
         }
 

@@ -701,7 +701,7 @@ class TuyaSharingConnector {
             else -> "Главная спальня"
         }
 
-        val parsedChannels = if ((category == DeviceCategory.SWITCH || category == DeviceCategory.SOCKET) && numberedSwitches.size >= 2) {
+        val parsedChannels = if (numberedSwitches.size >= 2) {
             numberedSwitches.entries
                 .sortedBy { it.key.removePrefix("switch_").toIntOrNull() ?: 99 }
                 .map { (swCode, swVal) ->
