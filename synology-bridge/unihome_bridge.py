@@ -421,11 +421,17 @@ def refresh_snapshot(force=False):
                 merged_devs.append(yd)
         merged_scens.extend(y_scens)
 
-        # Also keep any cached-only devices synced from Android (e.g. Midea/Xiaomi/Honor/Saures)
+        # Also keep any cached-only devices synced from Android (e.g. Midea/Xiaomi/Honor/Saures),
+        # but NEVER re-inject stale cached Tuya/multigang snapshots when live Yandex/Tuya is present!
         live_uids = {d["uid"] for d in merged_devs}
         for cd in (cfg.get("cachedDevices") or []):
-            if cd.get("uid") not in live_uids:
-                merged_devs.append(cd)
+            cid = str(cd.get("uid") or "")
+            csrc = str(cd.get("source") or "")
+            if cid in live_uids:
+                continue
+            if (csrc == "Tuya" or cid.startswith("tuya_") or cid.startswith("multigang_")) and (y_devs or t_devs):
+                continue
+            merged_devs.append(cd)
         scen_ids = {s["id"] for s in merged_scens}
         for cs in (cfg.get("cachedScenarios") or []):
             if cs.get("id") not in scen_ids:

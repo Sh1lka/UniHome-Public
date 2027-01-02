@@ -255,7 +255,6 @@ class UnifiedHomeRepository(
         }
 
         val tuyaJob = async {
-            if (preferSynology()) return@async null
             val sharingSession = prefs.getTuyaSharingSession()
             if (sharingSession != null) {
                 val res = tuyaSharing.fetchDevices(sharingSession) { refreshed ->
@@ -688,7 +687,7 @@ class UnifiedHomeRepository(
                     System.currentTimeMillis()
                 )
             }
-            if (preferSynology() || (prefs.getTuyaSharingSession() == null && prefs.tuyaAccessId.isBlank())) {
+            if (Ecosystem.TUYA !in localLoadedSources && (preferSynology() || (prefs.getTuyaSharingSession() == null && prefs.tuyaAccessId.isBlank()))) {
                 statuses[Ecosystem.TUYA] = ConnectorStatus(
                     Ecosystem.TUYA, true, true, tCount,
                     "Через Synology/NAS 24/7 ($tCount устр.)",
@@ -697,10 +696,17 @@ class UnifiedHomeRepository(
             }
             val addedUids = liveDevices.map { it.uid }.toMutableSet()
             for (sd in synDevices) {
+                val isTuyaLike = sd.primarySource == Ecosystem.TUYA ||
+                    sd.uid.startsWith("tuya_") ||
+                    sd.uid.startsWith("multigang_")
                 val keepFromSyn = when {
                     sd.uid in addedUids -> false
-                    sd.primarySource == Ecosystem.YANDEX || sd.primarySource == Ecosystem.TUYA ->
+                    isTuyaLike && Ecosystem.TUYA in localLoadedSources -> false
+                    sd.uid.startsWith("multigang_") && Ecosystem.YANDEX in localLoadedSources -> false
+                    sd.primarySource == Ecosystem.YANDEX ->
                         preferSynology() || sd.primarySource !in localLoadedSources
+                    isTuyaLike ->
+                        sd.primarySource !in localLoadedSources
                     else -> sd.primarySource !in localLoadedSources &&
                         liveDevices.none { it.name.equals(sd.name, ignoreCase = true) && it.home == sd.home }
                 }
