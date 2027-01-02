@@ -676,6 +676,13 @@ class UnifiedHomeRepository(
         tuyaRes?.let { liveDevices.addAll(it) }
         if (synologyRes != null) {
             val (synDevices, synScenarios) = synologyRes
+            // Before skipping stale Synology Tuya/multigang snapshots, copy their custom channel
+            // labels onto live Tuya multi-gang devices while keeping 100% live Tuya ON/OFF states.
+            val enrichedLive = DeviceMerger.enrichMultiGangChannelLabels(liveDevices, synDevices)
+            if (enrichedLive !== liveDevices) {
+                liveDevices.clear()
+                liveDevices.addAll(enrichedLive)
+            }
             val localLoadedSources = liveDevices.map { it.primarySource }.toSet()
             val yCount = synDevices.count { it.primarySource == Ecosystem.YANDEX }
             val tCount = synDevices.count { it.primarySource == Ecosystem.TUYA }
@@ -694,12 +701,31 @@ class UnifiedHomeRepository(
                 )
             }
             val addedUids = liveDevices.map { it.uid }.toMutableSet()
+            val coveredYandexChannelIds = liveDevices
+                .flatMap { it.channels }
+                .mapNotNull { it.yandexDeviceId.takeIf { id -> id.isNotBlank() } }
+                .toSet()
+            val coveredChannelLabelsByHome = liveDevices
+                .filter { it.channels.size >= 2 }
+                .groupBy { it.home }
+                .mapValues { (_, list) ->
+                    list.flatMap { d ->
+                        d.channels.map { DeviceMerger.normalizeName(it.label) }
+                    }.filter { it.length >= 2 }.toSet()
+                }
             for (sd in synDevices) {
                 val isTuyaLike = sd.primarySource == Ecosystem.TUYA ||
                     sd.uid.startsWith("tuya_") ||
                     sd.uid.startsWith("multigang_")
+                val sdYandexId = sd.bindingFor(Ecosystem.YANDEX)?.externalId.orEmpty()
+                val isCoveredYandexChannel = sd.primarySource == Ecosystem.YANDEX && (
+                    (sdYandexId.isNotBlank() && sdYandexId in coveredYandexChannelIds) ||
+                        (sd.category in setOf(DeviceCategory.LIGHT, DeviceCategory.SOCKET, DeviceCategory.SWITCH) &&
+                            DeviceMerger.normalizeName(sd.name) in coveredChannelLabelsByHome[sd.home].orEmpty())
+                    )
                 val keepFromSyn = when {
                     sd.uid in addedUids -> false
+                    isCoveredYandexChannel -> false
                     isTuyaLike && Ecosystem.TUYA in localLoadedSources -> false
                     sd.uid.startsWith("multigang_") && Ecosystem.YANDEX in localLoadedSources -> false
                     sd.primarySource == Ecosystem.YANDEX ->

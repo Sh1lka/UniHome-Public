@@ -325,6 +325,7 @@ class SynologyBridgeConnector {
             val online = d.optBoolean("online", true)
 
             val yandexId = d.optString("yandexId", "").trim()
+            val yandexExtId = d.optString("yandexExtId", "").trim()
             val tuyaIdRaw = d.optString("tuyaId", "").trim().ifBlank {
                 if (uid.startsWith("tuya_") || uid.startsWith("multigang_")) {
                     uid.removePrefix("tuya_").removePrefix("multigang_")
@@ -333,7 +334,14 @@ class SynologyBridgeConnector {
 
             val bindings = mutableListOf<DeviceSourceBinding>()
             if (yandexId.isNotBlank()) {
-                bindings.add(DeviceSourceBinding(Ecosystem.YANDEX, yandexId, name))
+                bindings.add(
+                    DeviceSourceBinding(
+                        ecosystem = Ecosystem.YANDEX,
+                        externalId = yandexId,
+                        rawName = name,
+                        extraParams = if (yandexExtId.isNotBlank()) mapOf("yandex_ext_id" to yandexExtId) else emptyMap()
+                    )
+                )
             }
             if (tuyaIdRaw.isNotBlank()) {
                 bindings.add(DeviceSourceBinding(Ecosystem.TUYA, tuyaIdRaw, name))

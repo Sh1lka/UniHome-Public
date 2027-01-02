@@ -117,6 +117,97 @@ object DeviceMerger {
     }
 
     private val multiGangExtIdRegex = Regex("^([a-zA-Z0-9]{12,})_(switch_\\d+|all)$")
+    private val genericChannelLabelRegex = Regex("^(клавиша|розетка|кнопка|канал|switch)\\s*\\d+$")
+
+    fun isGenericChannelLabel(label: String): Boolean {
+        val n = normalizeName(label)
+        return n.isBlank() || genericChannelLabelRegex.matches(n)
+    }
+
+    private fun extractTuyaBaseId(dev: UnifiedDevice): String {
+        val fromBinding = dev.bindingFor(Ecosystem.TUYA)?.externalId?.trim().orEmpty()
+        if (fromBinding.isNotBlank()) return fromBinding.lowercase()
+        return when {
+            dev.uid.startsWith("multigang_") -> dev.uid.removePrefix("multigang_").trim().lowercase()
+            dev.uid.startsWith("tuya_") -> dev.uid.removePrefix("tuya_").trim().lowercase()
+            else -> ""
+        }
+    }
+
+    /**
+     * Preserves custom channel labels (e.g. "Ванная", "Кухня", "USB", "ёлка") and Yandex channel IDs
+     * from reference multi-gang cards (e.g. Synology cache or local cache) onto live Tuya multi-gang
+     * devices whose Tuya Sharing response only provides generic "Клавиша N" / "Розетка N" labels,
+     * while keeping 100% live `isOn` states from `liveDevices`.
+     */
+    fun enrichMultiGangChannelLabels(
+        liveDevices: List<UnifiedDevice>,
+        referenceDevices: List<UnifiedDevice>
+    ): List<UnifiedDevice> {
+        if (liveDevices.isEmpty() || referenceDevices.isEmpty()) return liveDevices
+        val refByTuyaId = linkedMapOf<String, UnifiedDevice>()
+        for (ref in referenceDevices) {
+            if (ref.channels.size < 2) continue
+            val hasCustomLabel = ref.channels.any { !isGenericChannelLabel(it.label) }
+            if (!hasCustomLabel) continue
+            val baseId = extractTuyaBaseId(ref)
+            if (baseId.isBlank()) continue
+            val existing = refByTuyaId[baseId]
+            if (existing == null || ref.uid.startsWith("multigang_")) {
+                refByTuyaId[baseId] = ref
+            }
+        }
+        if (refByTuyaId.isEmpty()) return liveDevices
+
+        return liveDevices.map { dev ->
+            if (dev.channels.size < 2) return@map dev
+            val baseId = extractTuyaBaseId(dev)
+            val ref = if (baseId.isNotBlank()) refByTuyaId[baseId] else null
+            if (ref == null) return@map dev
+
+            val refChannelByCode = ref.channels.associateBy { it.code.lowercase() }
+            val refOrderByCode = ref.channels.mapIndexed { idx, ch -> ch.code.lowercase() to idx }.toMap()
+
+            var changed = false
+            val enrichedChannels = dev.channels.map { ch ->
+                val refCh = refChannelByCode[ch.code.lowercase()]
+                if (refCh != null) {
+                    val newLabel = if (isGenericChannelLabel(ch.label) && !isGenericChannelLabel(refCh.label)) {
+                        changed = true
+                        refCh.label
+                    } else {
+                        ch.label
+                    }
+                    val newYandexId = ch.yandexDeviceId.ifBlank { refCh.yandexDeviceId }
+                    if (newYandexId != ch.yandexDeviceId) changed = true
+                    ch.copy(label = newLabel, yandexDeviceId = newYandexId)
+                } else {
+                    ch
+                }
+            }.sortedWith(
+                compareBy<SwitchChannel>(
+                    { refOrderByCode[it.code.lowercase()] ?: 100 },
+                    { it.code.removePrefix("switch_").toIntOrNull() ?: 99 }
+                )
+            )
+
+            if (!changed && enrichedChannels == dev.channels) return@map dev
+
+            val updatedName = if (isGenericFactoryName(dev.name) && !isGenericFactoryName(ref.name) && ref.name.isNotBlank()) {
+                ref.name
+            } else {
+                dev.name
+            }
+            val updated = dev.copy(
+                name = updatedName,
+                channels = enrichedChannels,
+                isOn = enrichedChannels.any { it.isOn }
+            )
+            updated.copy(
+                statusText = if (updated.isOnline) updated.formatChannelsStatus() else "Не в сети"
+            )
+        }
+    }
 
     /**
      * Consolidates a physical multi-gang wall switch (e.g., Tuya 4-gang S604 + its Yandex

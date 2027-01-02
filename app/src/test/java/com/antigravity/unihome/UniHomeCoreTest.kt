@@ -873,6 +873,90 @@ class UniHomeCoreTest {
     }
 
     @Test
+    fun enrichMultiGangChannelLabels_preservesCustomNamesFromSynologyWithLiveTuyaStates() {
+        val liveTuyaSwitch = UnifiedDevice(
+            uid = "tuya_bf0000000000000000sw04",
+            name = "Выключатель света",
+            home = HomeLocation("Квартира"),
+            room = "Коридор",
+            category = DeviceCategory.LIGHT,
+            primarySource = Ecosystem.TUYA,
+            linkedSources = listOf(DeviceSourceBinding(Ecosystem.TUYA, "bf0000000000000000sw04", "Выключатель света")),
+            isOnline = true,
+            isOn = false,
+            canToggle = true,
+            channels = listOf(
+                SwitchChannel("switch_1", "Клавиша 1", isOn = false, tuyaDeviceId = "bf0000000000000000sw04"),
+                SwitchChannel("switch_2", "Клавиша 2", isOn = false, tuyaDeviceId = "bf0000000000000000sw04"),
+                SwitchChannel("switch_3", "Клавиша 3", isOn = false, tuyaDeviceId = "bf0000000000000000sw04"),
+                SwitchChannel("switch_4", "Клавиша 4", isOn = false, tuyaDeviceId = "bf0000000000000000sw04")
+            )
+        )
+        val liveTuyaStrip = UnifiedDevice(
+            uid = "tuya_bf0000000000000000test2",
+            name = "Сетевой фильтр 4х1,5",
+            home = HomeLocation("Мой дом"),
+            room = "Кухня",
+            category = DeviceCategory.SOCKET,
+            primarySource = Ecosystem.TUYA,
+            linkedSources = listOf(DeviceSourceBinding(Ecosystem.TUYA, "bf0000000000000000test2", "Сетевой фильтр 4х1,5")),
+            isOnline = true,
+            isOn = true,
+            canToggle = true,
+            channels = listOf(
+                SwitchChannel("switch_1", "Розетка 1", isOn = true, tuyaDeviceId = "bf0000000000000000test2"),
+                SwitchChannel("switch_2", "Розетка 2", isOn = false, tuyaDeviceId = "bf0000000000000000test2"),
+                SwitchChannel("switch_3", "Розетка 3", isOn = false, tuyaDeviceId = "bf0000000000000000test2"),
+                SwitchChannel("switch_4", "Розетка 4", isOn = true, tuyaDeviceId = "bf0000000000000000test2")
+            )
+        )
+        val synRefs = listOf(
+            UnifiedDevice(
+                uid = "multigang_bf0000000000000000sw04",
+                name = "Выключатель света",
+                home = HomeLocation("Квартира"),
+                room = "Коридор",
+                category = DeviceCategory.LIGHT,
+                primarySource = Ecosystem.TUYA,
+                linkedSources = listOf(DeviceSourceBinding(Ecosystem.TUYA, "bf0000000000000000sw04", "Выключатель света")),
+                channels = listOf(
+                    SwitchChannel("switch_1", "Ванная", isOn = false),
+                    SwitchChannel("switch_2", "Туалет", isOn = false),
+                    SwitchChannel("switch_4", "Коридор", isOn = false),
+                    SwitchChannel("switch_3", "Кухня", isOn = true)
+                )
+            ),
+            UnifiedDevice(
+                uid = "multigang_bf0000000000000000test2",
+                name = "Сетевой фильтр 4х1,5",
+                home = HomeLocation("Мой дом"),
+                room = "Кухня",
+                category = DeviceCategory.SOCKET,
+                primarySource = Ecosystem.TUYA,
+                linkedSources = listOf(DeviceSourceBinding(Ecosystem.TUYA, "bf0000000000000000test2", "Сетевой фильтр 4х1,5")),
+                channels = listOf(
+                    SwitchChannel("switch_1", "USB", isOn = false),
+                    SwitchChannel("switch_2", "подсветка", isOn = true),
+                    SwitchChannel("switch_3", "Светильник", isOn = true),
+                    SwitchChannel("switch_4", "ёлка", isOn = false)
+                )
+            )
+        )
+
+        val enriched = DeviceMerger.enrichMultiGangChannelLabels(listOf(liveTuyaSwitch, liveTuyaStrip), synRefs)
+        val sw = enriched.first { it.uid == liveTuyaSwitch.uid }
+        assertEquals(listOf("Ванная", "Туалет", "Коридор", "Кухня"), sw.channels.map { it.label })
+        assertFalse(sw.channels.first { it.label == "Кухня" }.isOn)
+        assertEquals(false, sw.isOn)
+
+        val strip = enriched.first { it.uid == liveTuyaStrip.uid }
+        assertEquals(listOf("USB", "подсветка", "Светильник", "ёлка"), strip.channels.map { it.label })
+        assertTrue(strip.channels.first { it.label == "USB" }.isOn)
+        assertTrue(strip.channels.first { it.label == "ёлка" }.isOn)
+        assertFalse(strip.channels.first { it.label == "Светильник" }.isOn)
+    }
+
+    @Test
     fun deduplication_trustsMiHomeOfflineOverYandexBridgeStaleOnlineAndBattery() {
         val miVacuumOffline = UnifiedDevice(
             uid = "xiaomi_294412986",
