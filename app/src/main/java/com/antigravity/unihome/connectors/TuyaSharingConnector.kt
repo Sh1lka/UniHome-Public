@@ -701,18 +701,33 @@ class TuyaSharingConnector {
             else -> "Главная спальня"
         }
 
+        val dpNamesObj = obj["dpName"]?.takeIf { it is JsonObject }?.jsonObject
+            ?: obj["dp_name"]?.takeIf { it is JsonObject }?.jsonObject
         val parsedChannels = if (numberedSwitches.size >= 2) {
+            val preferredLabelOrder = listOf("ванн", "туалет", "коридор", "кухн")
             numberedSwitches.entries
                 .sortedBy { it.key.removePrefix("switch_").toIntOrNull() ?: 99 }
                 .map { (swCode, swVal) ->
                     val num = swCode.removePrefix("switch_")
+                    val customLabel = dpNamesObj?.get(swCode)?.takeIf { it is JsonPrimitive }
+                        ?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
                     SwitchChannel(
                         code = swCode,
-                        label = if (category == DeviceCategory.SOCKET) "Розетка $num" else "Клавиша $num",
+                        label = customLabel ?: if (category == DeviceCategory.SOCKET) "Розетка $num" else "Клавиша $num",
                         isOn = swVal,
                         tuyaDeviceId = id
                     )
                 }
+                .sortedWith(
+                    compareBy<SwitchChannel>(
+                        { ch ->
+                            val lower = ch.label.lowercase()
+                            val idx = preferredLabelOrder.indexOfFirst { lower.contains(it) }
+                            if (idx >= 0) idx else 100
+                        },
+                        { it.code.removePrefix("switch_").toIntOrNull() ?: 99 }
+                    )
+                )
         } else {
             emptyList()
         }

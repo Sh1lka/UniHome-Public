@@ -227,7 +227,6 @@ class UnifiedHomeRepository(
         }
 
         val yandexJob = async {
-            if (preferSynology()) return@async null
             val token = prefs.yandexToken
             if (token.isBlank()) {
                 statuses[Ecosystem.YANDEX] = ConnectorStatus(Ecosystem.YANDEX, false, false, 0, "Нажмите для входа")
@@ -680,7 +679,7 @@ class UnifiedHomeRepository(
             val localLoadedSources = liveDevices.map { it.primarySource }.toSet()
             val yCount = synDevices.count { it.primarySource == Ecosystem.YANDEX }
             val tCount = synDevices.count { it.primarySource == Ecosystem.TUYA }
-            if (preferSynology() || prefs.yandexToken.isBlank()) {
+            if (Ecosystem.YANDEX !in localLoadedSources && (preferSynology() || prefs.yandexToken.isBlank())) {
                 statuses[Ecosystem.YANDEX] = ConnectorStatus(
                     Ecosystem.YANDEX, true, true, yCount,
                     "Через Synology/NAS 24/7 ($yCount устр., ${synScenarios.size} сцен.)",
@@ -704,7 +703,7 @@ class UnifiedHomeRepository(
                     isTuyaLike && Ecosystem.TUYA in localLoadedSources -> false
                     sd.uid.startsWith("multigang_") && Ecosystem.YANDEX in localLoadedSources -> false
                     sd.primarySource == Ecosystem.YANDEX ->
-                        preferSynology() || sd.primarySource !in localLoadedSources
+                        sd.primarySource !in localLoadedSources
                     isTuyaLike ->
                         sd.primarySource !in localLoadedSources
                     else -> sd.primarySource !in localLoadedSources &&
